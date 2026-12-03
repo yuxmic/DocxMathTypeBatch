@@ -45,7 +45,7 @@ struct WorkerState {
     long existing{};
     size_t targets{},inlines{},completed{},succeeded{},failed{},unattempted{},rejected{};
     std::string progressStage;
-    std::wstring error,outcome,lastStage,currentFormula;
+    std::wstring error,outcome,lastStage,currentFormula,instantSummary;
     std::vector<std::wstring> failures;
     std::vector<WorkerProblem> problems;
     std::vector<WorkerWarning> warnings;

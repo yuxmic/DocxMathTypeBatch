@@ -76,7 +76,7 @@ inline void writeReport(const std::wstring& path, const std::wstring& input, con
 // GUI 与命令行共用同一只读扫描；调用方所在工作进程必须先初始化 STA。
 inline ScanResult scanReadOnlyFile(const std::wstring& input, const std::wstring& report,
                                   ScanResult (*scanner)(IDispatch*,const ScanOptions&) = scanDocument, const ScanOptions& options={}) {
-    require(input.size() > 5 && _wcsicmp(input.c_str() + input.size() - 5, L".docx") == 0, "DOCX input required");
+    require(supportedWordFile(input),"DOC or DOCX input required");
     require(GetFileAttributesW(report.c_str()) == INVALID_FILE_ATTRIBUTES, "Report already exists");
     const auto copy = report + L".scan-" + std::to_wstring(GetCurrentProcessId()) + L".docx";
     HANDLE source = CreateFileW(input.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -84,9 +84,10 @@ inline ScanResult scanReadOnlyFile(const std::wstring& input, const std::wstring
     bool owned = false;
     try {
         // 在只读共享锁内检查输入，避免检查后被替换成加密文件而触发 Word 对话框。
-        requireDocxZip(input);
+        if(!legacyWordFile(input))requireDocxZip(input);
         const auto sourceSha256=options.exactTargets?lockedSourceSha256(source):std::string();
-        taskCopy(input, copy); owned = true;setDocxLinkUpdates(copy);
+        if(legacyWordFile(input))prepareLegacyDocx(input,copy);else taskCopy(input,copy);
+        owned = true;setDocxLinkUpdates(copy);
         WordSession word;
         auto documents = get(word.application.Get(), L"Documents");
         word.document = asObject(invoke(documents.Get(), L"Add", DISPATCH_METHOD)); word.verifyOwnership();

@@ -1,0 +1,46 @@
+// 即时处理沿用转换界面的编号格式，任务结果独立统计。
+#pragma once
+#include "layout_options.h"
+
+enum class InstantAction { None, RemoveNumbers, AddRightNumbers, InsertChapterBreaks, FormatNumbers, RebuildNumbers };
+inline constexpr wchar_t defaultRebuildNumberFormat[]=L"(#C1-#E1)";
+
+struct InstantOptions {
+    InstantAction action{};
+    EquationNumbering numbering;
+    bool recognizeHeadings{};
+};
+
+struct InstantResult {
+    size_t changed{}, skipped{}, references{}, chapterBreaks{}, formatted{}, removedBreaks{};
+    bool hiddenChanged{};
+};
+
+inline const wchar_t* instantName(InstantAction action) {
+    switch (action) {
+    case InstantAction::RebuildNumbers: return L"rebuild-numbers";
+    case InstantAction::RemoveNumbers: return L"remove-numbers";
+    case InstantAction::AddRightNumbers: return L"add-numbers";
+    case InstantAction::InsertChapterBreaks: return L"insert-breaks";
+    case InstantAction::FormatNumbers: return L"format-numbers";
+    default: return L"";
+    }
+}
+
+inline const wchar_t* instantLabel(InstantAction action) {
+    switch (action) {
+    case InstantAction::RebuildNumbers: return L"编号处理";
+    case InstantAction::RemoveNumbers: return L"删除编号";
+    case InstantAction::AddRightNumbers: return L"补右编号";
+    case InstantAction::InsertChapterBreaks: return L"插章节符";
+    case InstantAction::FormatNumbers: return L"统一编号";
+    default: return L"转换";
+    }
+}
+
+inline InstantAction parseInstantAction(const std::wstring& name) {
+    for (const auto action : {InstantAction::RemoveNumbers, InstantAction::AddRightNumbers,
+                              InstantAction::InsertChapterBreaks, InstantAction::FormatNumbers, InstantAction::RebuildNumbers})
+        if (name == instantName(action)) return action;
+    throw std::runtime_error("Invalid instant action");
+}

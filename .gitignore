@@ -37,6 +37,7 @@
 !/src/ultra_conversion.cpp
 !/src/ultra_conversion.h
 !/src/ultra_source.h
+!/src/ultra_reverse.h
 !/src/ultra_assets.h
 !/tests/helpers/create_ultra_fixture.py
 !/tests/helpers/check_ultra_fixture.py
@@ -60,6 +61,10 @@
 !/src/gui.cpp
 !/src/gui_acceptance.h
 !/src/gui_support.h
+!/src/heading_recognition.h
+!/src/instant_options.h
+!/src/instant_package.h
+!/src/instant_native.h
 !/src/latex_rules.h
 !/src/tex_mathml.h
 !/src/layout_options.h

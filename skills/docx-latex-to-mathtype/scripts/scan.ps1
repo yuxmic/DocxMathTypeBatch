@@ -11,7 +11,7 @@ $ErrorActionPreference='Stop'
 $exitCode=1
 try{
     $inputFile=[IO.Path]::GetFullPath($InputPath)
-    if(-not [IO.File]::Exists($inputFile) -or [IO.Path]::GetExtension($inputFile) -ine '.docx'){Throw-ConverterError 'INVALID_INPUT' '输入必须是已保存的 DOCX 文件。'}
+    if(-not [IO.File]::Exists($inputFile) -or [IO.Path]::GetExtension($inputFile) -notin '.doc','.docx'){Throw-ConverterError 'INVALID_INPUT' '输入必须是已保存的 DOC 或 DOCX 文件。'}
     $connection=Get-ConverterConnection
     if($connection.Description.TargetedBodyConversion -ne $true){Throw-ConverterError 'TARGET_SELECTION_UNSUPPORTED' '包内 EXE 不支持逐式选择，请更新完整 Skill 包。'}
     $task=New-ConverterTaskDirectory $TaskDirectory

@@ -17,6 +17,31 @@ inline void nativeLiteral(IDispatch* document,IDispatch* outer,const std::wstrin
 inline ComPtr<IDispatch> nativeChild(IDispatch* document,IDispatch* outer,const std::wstring& code) {
     return nativeField(document,integer(get(outer,L"Code").Get(),L"End"),code);
 }
+// 在任一手动初值生效之前记录章、节状态。后续 MathType 命令重算这些 Word 域时仍按当前位置判断。
+inline void nativeStartContext(IDispatch* document,IDispatch* seed) {
+    invoke(get(seed,L"Code").Get(),L"Text",DISPATCH_PROPERTYPUT,{L" SEQ DMTBNumberOrigin \\r "});
+    auto condition=nativeChild(document,seed,L"IF");
+    invoke(get(condition.Get(),L"Code").Get(),L"Text",DISPATCH_PROPERTYPUT,{L" IF \""});
+    nativeChild(document,condition.Get(),L"SEQ \"MTChap\" \\c");
+    nativeLiteral(document,condition.Get(),L":");
+    nativeChild(document,condition.Get(),L"SEQ \"MTSec\" \\c");
+    nativeLiteral(document,condition.Get(),L"\" = \"0:0\" 1 0 ");
+    invoke(condition.Get(),L"Update",DISPATCH_METHOD);
+    nativeLiteral(document,seed,L" \\h ");
+    auto updated=invoke(seed,L"Update",DISPATCH_METHOD);
+    require(updated.v.vt==VT_BOOL&&updated.v.boolVal!=VARIANT_FALSE,"Determine numbering context before first equation");
+}
+inline void nativeStartValue(IDispatch* document,IDispatch* seed,const std::wstring& name,long value) {
+    // 已有原生章、节时把初值写到独立序列，让 MathType 自己的计数器接续章符。
+    invoke(get(seed,L"Code").Get(),L"Text",DISPATCH_PROPERTYPUT,{L" SEQ "});
+    auto condition=nativeChild(document,seed,L"IF");
+    nativeChild(document,condition.Get(),L"SEQ \"DMTBNumberOrigin\" \\c");
+    nativeLiteral(document,condition.Get(),L" = 1 \""+name+L"\" \""+name+L"DMTBIdle\" ");
+    invoke(condition.Get(),L"Update",DISPATCH_METHOD);
+    nativeLiteral(document,seed,L" \\r "+std::to_wstring(value)+L" \\h ");
+    auto updated=invoke(seed,L"Update",DISPATCH_METHOD);
+    require(updated.v.vt==VT_BOOL&&updated.v.boolVal!=VARIANT_FALSE&&text(get(seed,L"Result").Get(),L"Text").empty(),"Hidden numbering start updated without error");
+}
 inline void nativeProperty(IDispatch* document,const wchar_t* name,const std::wstring& value) {
     auto properties=get(document,L"CustomDocumentProperties");
     for(long i=1;i<=integer(properties.Get(),L"Count");++i){auto property=asObject(invoke(properties.Get(),L"Item",DISPATCH_PROPERTYGET,{i}));

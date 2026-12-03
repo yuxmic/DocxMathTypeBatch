@@ -7,7 +7,7 @@
 
 constexpr DWORD TaskTimeoutExit = 124, TaskServiceLostExit = 125, TaskRecoveryExit = 126, TaskCancelExit = 127;
 constexpr DWORD TaskDefaultTimeoutSeconds = 120, TaskRecoverySeconds = 30;
-constexpr size_t TaskMaxFiles = 16, TaskNativeCapacity = 65536;
+constexpr size_t TaskMaxFiles = 32, TaskNativeCapacity = 65536;
 // 只累计系统运行时间，主动睡眠和休眠不会误触发无进展超时。
 inline ULONGLONG taskActiveMilliseconds() {
     ULONGLONG ticks{}; require(QueryUnbiasedInterruptTime(&ticks) != 0, "Read active task clock");
@@ -323,7 +323,8 @@ struct TaskForegroundGuard {
         std::puts("TASK_FOREGROUND_GUARD_READY");
     }
     void poll() {
-        if(!word&&InterlockedCompareExchange(&state.wordReady,0,0))word.reset(taskVerifiedWord(state,false));
+        if(InterlockedCompareExchange(&state.wordReady,0,0)&&(!word||GetProcessId(word->value)!=state.wordPid))
+            word.reset(taskVerifiedWord(state,false));
         MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
         observe(GetForegroundWindow());
     }
@@ -350,7 +351,10 @@ inline int superviseTaskArguments(const std::vector<std::wstring>& arguments, bo
     TaskAwake awake;
     const bool recoveryOnly = arguments[0] == L"--worker-recover";
     const DWORD timeout = recoveryOnly ? (std::min)(TaskRecoverySeconds, taskTimeoutSeconds()) : taskTimeoutSeconds();
-    const bool usesMathType = mathTypeTask && !recoveryOnly && arguments[0] != L"--scan" && arguments[0] != L"--worker-scan";
+    const bool packageRebuild=arguments.size()>=7&&arguments[0]==L"--worker-convert"&&
+        std::find(arguments.begin()+6,arguments.end(),L"--instant=rebuild-numbers")!=arguments.end()&&
+        arguments[1].size()>5&&!_wcsicmp(arguments[1].c_str()+arguments[1].size()-5,L".docx");
+    const bool usesMathType = mathTypeTask && !packageRebuild && !recoveryOnly && arguments[0] != L"--scan" && arguments[0] != L"--worker-scan";
     TaskHandle mutex(usesMathType ? CreateMutexW(nullptr, FALSE, L"Local\\DocxMathTypeBatch.MathTypePreferences.v1") : nullptr);
     bool mutexOwned{};
     struct Unlock { TaskHandle& mutex; bool& owned; ~Unlock() { if (owned) ReleaseMutex(mutex.value); } } unlock{mutex, mutexOwned};

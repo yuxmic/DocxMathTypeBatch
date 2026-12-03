@@ -1,15 +1,15 @@
 ---
 name: docx-latex-to-mathtype
-description: 使用包内 DocxMathTypeBatch 将 DOCX 正文 LaTeX、Word 原生公式转换为 MathType，或将 MathType 导出为 LaTeX。支持标准、快速和极速，以及按扫描清单选择指定正文公式。需要 Windows 本机 Word 和 MathType。
+description: 使用包内 DocxMathTypeBatch 将 DOC/DOCX 正文 LaTeX、Word 原生公式转换为 MathType，或将 MathType 导出为 LaTeX。支持标准、快速和极速，以及按扫描清单选择指定正文公式。需要 Windows 本机 Word 和 MathType。
 license: MIT
 metadata:
-  version: "0.2.3"
+  version: "0.2.4"
   cli_contract: "1"
 ---
 
 # DOCX 公式转换
 
-Skill v0.2.3 包内含 v0.1.6 转换器 `bin/DocxMathTypeBatch.exe`。需要 Windows 本机已安装 64 位桌面 Word 和完整 MathType。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7，不需要 Python。
+Skill v0.2.4 包内含 v0.1.7 转换器 `bin/DocxMathTypeBatch.exe`。需要 Windows 本机已安装 64 位桌面 Word 和完整 MathType。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7，不需要 Python。
 
 ## 使用包内程序
 
@@ -21,9 +21,9 @@ Skill v0.2.3 包内含 v0.1.6 转换器 `bin/DocxMathTypeBatch.exe`。需要 Win
 
 ## 转换文档
 
-输入为已保存并关闭的 `.docx`，输出必须是尚未存在的 `.docx`，输出父目录须已创建。脚本每次创建独立任务目录，不把文档放入 Skill 安装目录。
+输入为已保存并关闭的 DOC 或 DOCX，输出路径须与输入同格式且尚未存在，输出父目录须已创建。脚本每次创建独立任务目录，不把文档放入 Skill 安装目录。
 
-默认以标准模式执行 `ToMathType`，正文 LaTeX 和 OMML 一起转换，范围为 `all`，字号和行距跟随原文，不加编号。用户要求反向时使用 `-Direction ToLatex`。
+默认以标准模式执行 `ToMathType`，正文 LaTeX 和 OMML 一起转换，范围为 `all`，字号和行距跟随原文，不加编号。反向使用 `-Direction ToLatex`，默认清除公式右编号。用户要求保留已有编号和引用域时加 `-KeepRightNumbers`。
 
 用户要求只转换 LaTeX、保留 Word 原生公式时，在标准或快速模式使用 `-SkipOmml`。正文及已启用额外位置中的 OMML 都保留，不计为失败。反向导出始终保留 OMML。
 
@@ -46,7 +46,7 @@ Skill v0.2.3 包内含 v0.1.6 转换器 `bin/DocxMathTypeBatch.exe`。需要 Win
 
 - **标准**为默认，保留转换核验和失败恢复，支持反向、指定范围和额外位置。
 - **快速**使用 `-FastConversion`，通过 Word 转换，跳过完整核验。仅在用户明确要求快速或接受跳过核验时使用。
-- **极速**使用 `-UltraConversion`，直接处理 DOCX，运行时不启动 Word。仅在用户明确要求极速时使用，须传入固定字号 `-FontSize`。极速转换正文普通段落中全部行内和行外的 LaTeX、OMML，可选简单右编号，输出需自行检查。
+- **极速**使用 `-UltraConversion`，直接处理 DOCX。旧版 DOC 由 Word 在任务内转为 DOCX，并在交付前保存回 DOC。仅在用户明确要求极速时使用。正向须传入 `-FontSize`，可加默认右编号。反向传入 `-Direction ToLatex`，可用 `-DisplayDelimiter` 和 `-KeepRightNumbers`，导出正文普通段落中的 MathType，并统一已有 LaTeX 的定界符。输出需自行检查。
 
 例如用户要求「用极速模式转换正文公式，统一为 12 磅，行外添加默认右编号，另存为新文件」时，调用以下命令。
 
@@ -55,7 +55,7 @@ Skill v0.2.3 包内含 v0.1.6 转换器 `bin/DocxMathTypeBatch.exe`。需要 Win
 & (Join-Path $skillDir 'scripts/convert.ps1') -InputPath $inputDocx -OutputPath $outputDocx -UltraConversion -FontSize 12 -RightNumbers
 ```
 
-极速右编号要求文档单节、单栏且没有既有 MathType 原生编号。需要反向、仅行内或仅行外、额外位置、保留 OMML、改行距或自定义编号时，使用标准或快速模式。三档都保留输入文档，拒绝开启修订或限制编辑的文件。
+正向极速新增右编号要求文档单节、单栏且没有既有 MathType 原生编号。需要仅行内或仅行外、转换额外位置、正向保留 OMML、改行距或自定义编号时，使用标准或快速模式。三档都保留输入文档，拒绝开启修订或限制编辑的文件。
 
 极速的识别边界、右编号条件及参数组合见 [references/cli.md](references/cli.md#极速模式)。其他模式的字号、行距、编号格式、章/节/起始值及反向定界符也见该文档。章、节由用户指定，不自动识别标题。
 

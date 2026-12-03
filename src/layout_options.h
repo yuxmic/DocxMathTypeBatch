@@ -45,7 +45,7 @@ inline std::wstring numberText(long value,wchar_t style) {
     std::wstring result;for(size_t i=0;i<13;++i)while(value>=values[i]){result+=symbols[i];value-=values[i];}
     if(style==L'i')for(auto& letter:result)letter=static_cast<wchar_t>(towlower(letter));return result;
 }
-struct EquationNumberParts {std::wstring before,after,digits;wchar_t style{L'1'};};
+struct EquationNumberParts {std::wstring before,after,digits;wchar_t style{L'1'};bool hasChapter{},hasSection{};};
 inline EquationNumberParts numberParts(const EquationNumbering& settings,long ordinal) {
     require(!settings.format.empty()&&settings.format.size()<=128&&settings.format.find_first_of(L"\r\n\t") == std::wstring::npos,
             "Number format must be 1..128 characters on one line");
@@ -56,7 +56,8 @@ inline EquationNumberParts numberParts(const EquationNumbering& settings,long or
            (settings.format[i+1]==L'C'||settings.format[i+1]==L'S'||settings.format[i+1]==L'E')){
             const auto component=settings.format[i+1],style=settings.format[i+2];
             if(component==L'E'){require(!equation,"Use exactly one #E token");equation=true;result.style=style;result.digits=numberText(ordinal,style);}
-            else output+=numberText(component==L'C'?settings.chapter:settings.section,style);
+            else if(component==L'C'){result.hasChapter=true;output+=numberText(settings.chapter,style);}
+            else{result.hasSection=true;output+=numberText(settings.section,style);}
             i+=2;
         }else output+=settings.format[i];
     }

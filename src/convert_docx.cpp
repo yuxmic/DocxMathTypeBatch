@@ -5,6 +5,8 @@
 #include "docx_package.h"
 #include "conversion_timing.h"
 #include "ultra_conversion.h"
+#include "instant_native.h"
+#include "omml_adapter.h"
 #include <charconv>
 #include <sstream>
 
@@ -91,7 +93,7 @@ static std::string outcomeReport(const std::wstring& input, const std::wstring& 
         for (size_t index = 0; index < outcomes.size(); ++index) if (outcomes[index].status == L"SUCCEEDED") {
             if (scan.items[index].delimiter == L"MATH_TYPE") ++exported; else ++normalized;
         }
-        json += "  \"Direction\":\"REVERSE\", \"DisplayDelimiter\":" + quote(eqp) +
+        json += "  \"Direction\":\"REVERSE\", \"KeepRightNumbers\":"+std::string(options.keepRightNumbers?"true":"false")+", \"DisplayDelimiter\":" + quote(eqp) +
                 ", \"ExportedMathType\":" + std::to_string(exported) + ", \"NormalizedLatex\":" + std::to_string(normalized) + ",\n";
     }
     json += "  \"Status\":" + quote(status) + ", \"Targets\":" + std::to_string(ready) + ", \"Succeeded\":" + std::to_string(succeeded) +
@@ -100,7 +102,8 @@ static std::string outcomeReport(const std::wstring& input, const std::wstring& 
     json += "  \"Validation\":\"" + std::string(options.scan.fast?"SKIPPED_EXPERIMENTAL_FAST":scan.reverse ? "NATIVE_TRANSLATOR_CONTENT_RESIDUALS_OMML_PACKAGE_AND_WORD_REOPEN" : "SAVED_NATIVE_BYTES_STYLE_RESIDUALS_PACKAGE_AND_WORD_REOPEN") + "\", \"MathematicalEquivalenceVerified\":false,\n";
     json += "  \"FullDevelopmentReadback\":" + std::string(fullReadback&&!options.scan.fast?"true":"false") + ", \"ReopenedEquationActivations\":" + std::to_string(fullReadback&&!options.scan.fast&&!scan.reverse?succeeded-experimental.succeeded:0) + ",\n";
     json += "  \"PostConversionScans\":"+std::to_string(options.scan.fast?0:(fullReadback?2:1)+(experimental.enabled&&experimental.skipped.empty()?2:0))+",\n";
-    if(options.scan.fast)json+="  \"OriginalFileBytesUnchanged\":null, \"ExistingNativeStreamsUnchanged\":null, \"ExistingMediaBytesPreserved\":null, \"RetainedNativeStreamsUnchanged\":null, \"RetainedMediaBytesPreserved\":null, \"OMMLUnchanged\":null, \"WordReopenVerified\":false,\n  \"Items\":[\n";
+    if(options.legacyOutput)json+="  \"ValidationFormat\":\"DOCX_WORKING_COPY\", \"OutputFormat\":\"DOC\", \"LegacyOutputReopened\":true, \"OriginalFileBytesUnchanged\":"+std::string(options.scan.fast?"null":"true")+", \"ExistingNativeStreamsUnchanged\":null, \"ExistingMediaBytesPreserved\":null, \"WordReopenVerified\":"+std::string(options.scan.fast?"false":"true")+",\n  \"Items\":[\n";
+    else if(options.scan.fast)json+="  \"OriginalFileBytesUnchanged\":null, \"ExistingNativeStreamsUnchanged\":null, \"ExistingMediaBytesPreserved\":null, \"RetainedNativeStreamsUnchanged\":null, \"RetainedMediaBytesPreserved\":null, \"OMMLUnchanged\":null, \"WordReopenVerified\":false,\n  \"Items\":[\n";
     else json += scan.reverse ? "  \"OriginalFileBytesUnchanged\":true, \"RetainedNativeStreamsUnchanged\":true, \"RetainedMediaBytesPreserved\":true, \"OMMLUnchanged\":true, \"WordReopenVerified\":true,\n  \"Items\":[\n" :
                           "  \"OriginalFileBytesUnchanged\":true, \"ExistingNativeStreamsUnchanged\":true, \"ExistingMediaBytesPreserved\":true, \"WordReopenVerified\":true,\n  \"Items\":[\n";
     StageProgress reportItems("REPORT_ITEMS",outcomes.size()+experimental.items.size(),options.scan.progress);
@@ -128,17 +131,64 @@ static std::string outcomeReport(const std::wstring& input, const std::wstring& 
     json+="],\n  \"Experimental\":"+experimental.json(options.scan.fast)+"\n}\n";details.advance();return json;
 }
 
-static std::string ultraReport(const std::wstring& input,const std::wstring& output,double points,const UltraResult& result) {
+static std::string ultraReport(const std::wstring& input,const std::wstring& output,const UltraOptions& options,const UltraResult& result) {
     const auto rejected=std::count_if(result.problems.begin(),result.problems.end(),[](const UltraProblem& problem){return problem.rejected;});
     std::string json="{\n\"SchemaVersion\":1,\"Application\":\"DocxMathTypeBatch\",\"ApplicationVersion\":\"" DMTB_VERSION "\",\"CliContractVersion\":" DMTB_CLI_CONTRACT;
-    json+=",\"ConversionMode\":\"Ultra\",\"FastConversion\":false,\"Scope\":\"BODY_PARAGRAPHS_LATEX_OMML\",\"EquationMode\":\"All\",\"Validation\":\"NONE\",\"WordStarted\":false,\"WordReopenVerified\":false,\"FullDevelopmentReadback\":false,\"ReopenedEquationActivations\":0,\"PostConversionScans\":0";
-    json+=",\"Input\":"+quote(input)+",\"Output\":"+quote(output)+",\"Preferences\":"+quote(L"size="+std::to_wstring(points));
+    json+=",\"Scope\":"+quote(options.reverse?L"BODY_PARAGRAPHS_MATHTYPE_LATEX":L"BODY_PARAGRAPHS_LATEX_OMML");
+    json+=",\"ConversionMode\":\"Ultra\",\"FastConversion\":false,\"EquationMode\":\"All\",\"Validation\":\"NONE\",\"WordReopenVerified\":false,\"FullDevelopmentReadback\":false,\"ReopenedEquationActivations\":0,\"PostConversionScans\":0";
+    json+=legacyWordFile(input)?",\"WordStarted\":true,\"LegacyOutputReopened\":true":",\"WordStarted\":false";
+    json+=",\"Input\":"+quote(input)+",\"Output\":"+quote(output);
+    if(options.reverse){
+        json+=",\"Direction\":\"REVERSE\",\"ConvertOmml\":false,\"KeepRightNumbers\":"+std::string(options.keepRightNumbers?"true":"false");
+        json+=",\"DisplayDelimiter\":"+quote(options.dollar?L"dollar":L"bracket")+",\"ExportedMathType\":"+std::to_string(result.exported)+",\"NormalizedLatex\":"+std::to_string(result.normalized);
+    }else json+=",\"ConvertOmml\":true,\"Preferences\":"+quote(L"size="+std::to_wstring(options.points));
     json+=",\"LaTeXTargets\":"+std::to_string(result.texTargets)+",\"OMMLTargets\":"+std::to_string(result.ommlTargets)+",\"AssetCacheHits\":"+std::to_string(result.cacheHits);
     json+=",\"OmmlTexImports\":"+std::to_string(result.ommlTexImports)+",\"OmmlMathmlImports\":"+std::to_string(result.ommlMathmlImports);
-    json+=",\"Status\":\""+std::string(result.remaining||result.failed?"PARTIAL":"COMPLETE")+"\",\"Targets\":"+std::to_string(result.targets)+",\"Succeeded\":"+std::to_string(result.succeeded)+",\"FailedUnverified\":"+std::to_string(result.failed)+",\"FailedPreserved\":0,\"NotAttempted\":0,\"RejectedPreserved\":"+std::to_string(rejected);
-    json+=",\"RemainingOMML\":"+std::to_string(result.remaining)+",\"NumbersAdded\":"+std::to_string(result.numbersAdded)+",\"NumbersUpdated\":0,\"OriginalFileBytesUnchanged\":null,\"ExistingNativeStreamsUnchanged\":null,\"ExistingMediaBytesPreserved\":null,\"MathematicalEquivalenceVerified\":false,\"LayoutWarningsChecked\":false,\"Warnings\":[],\"Items\":[],\"Issues\":[";
-    size_t index{};for(const auto& problem:result.problems){json+=(index++?",":"");json+="{\"Region\":\"BODY\",\"BodyBlock\":"+std::to_string(problem.bodyBlock)+",\"Status\":\""+(problem.rejected?std::string("REJECTED_PRESERVED"):std::string("FAILED_UNVERIFIED"))+"\",\"Source\":"+quote(problem.source)+",\"Reason\":"+quote(problem.reason)+"}";}
+    json+=",\"Status\":\""+std::string(result.remaining||result.failed?"PARTIAL":"COMPLETE")+"\",\"Targets\":"+std::to_string(result.targets)+",\"Succeeded\":"+std::to_string(result.succeeded)+",\"FailedUnverified\":"+std::to_string(options.reverse?0:result.failed)+",\"FailedPreserved\":"+std::to_string(options.reverse?result.failed:0)+",\"NotAttempted\":0,\"RejectedPreserved\":"+std::to_string(rejected);
+    if(!options.reverse)json+=",\"RemainingOMML\":"+std::to_string(result.remaining);
+    json+=",\"NumbersAdded\":"+std::to_string(result.numbersAdded)+",\"NumbersUpdated\":0,\"OriginalFileBytesUnchanged\":null,\"ExistingNativeStreamsUnchanged\":null,\"ExistingMediaBytesPreserved\":null,\"MathematicalEquivalenceVerified\":false,\"LayoutWarningsChecked\":false,\"Warnings\":[],\"Items\":[],\"Issues\":[";
+    size_t index{};for(const auto& problem:result.problems){json+=(index++?",":"");json+="{\"Region\":\"BODY\",\"BodyBlock\":"+std::to_string(problem.bodyBlock)+",\"Status\":\""+(problem.rejected?"REJECTED_PRESERVED":options.reverse?"FAILED_PRESERVED":"FAILED_UNVERIFIED")+"\",\"Source\":"+quote(problem.source)+",\"Reason\":"+quote(problem.reason)+"}";}
     return json+"]}\n";
+}
+
+static InstantResult processInstantWord(const std::wstring& candidate, const InstantOptions& options, bool progress) {
+    const auto before = inspectPackage(candidate, "INPUT_PARTS", false, progress);
+    bool formulaTabs{};
+    const auto links = setDocxLinkUpdates(candidate, nullptr, &formulaTabs);
+    std::puts("UI_PHASE OPENING");
+    WordSession word;
+    auto documents = get(word.application.Get(), L"Documents");
+    word.document = asObject(invoke(documents.Get(), L"Add", DISPATCH_METHOD));
+    word.verifyOwnership();
+    invoke(word.application.Get(), L"Visible", DISPATCH_PROPERTYPUT, {false});
+    invoke(word.application.Get(), L"DisplayAlerts", DISPATCH_PROPERTYPUT, {0L});
+    invoke(word.application.Get(), L"AutomationSecurity", DISPATCH_PROPERTYPUT, {3L});
+    word.disableLinkUpdates();
+    invoke(word.document.Get(), L"Close", DISPATCH_METHOD, {0L});
+    word.document.Reset();
+    taskTrackWordOwner(candidate);
+    word.document = asObject(invoke(documents.Get(), L"Open", DISPATCH_METHOD,
+        {candidate.c_str(), false, false, false, Value(), Value(), false, Value(), Value(), Value(), Value(), false}));
+    require(!boolProperty(word.document.Get(), L"ReadOnly"), "Task copy must be writable");
+    require(integer(word.document.Get(), L"ProtectionType") == -1 && !boolProperty(word.document.Get(), L"TrackRevisions"),
+            "INSTANT_PROTECTED_OR_TRACKED");
+    std::puts("UI_PHASE INSTANT_NATIVE");
+    const auto result = instantNative(word, options);
+    taskPulse();
+    if (result.changed || result.references) {
+        std::puts("UI_PHASE SAVING");
+        invoke(word.document.Get(), L"Save", DISPATCH_METHOD);
+    }
+    documents.Reset();
+    word.shutdown();
+    if ((result.changed || result.references) && formulaTabs) restoreSavedOmmlTabs(candidate);
+    setDocxLinkUpdates(candidate, &links);
+    std::puts("UI_PHASE PACKAGE_VERIFY");
+    const auto after = inspectPackage(candidate, "OUTPUT_PARTS", false, progress);
+    require(after.equations.size() == before.equations.size(), "Instant operation preserves the number of MathType objects");
+    requireContains(after.equations, before.equations, "Instant operation preserves MathType equation contents");
+    requireContains(after.otherEmbeddings, before.otherEmbeddings, "Instant operation preserves other embedded objects");
+    return result;
 }
 
 int convertMain(int argc, wchar_t** argv) {
@@ -148,9 +198,10 @@ int convertMain(int argc, wchar_t** argv) {
                          mode == L"--self-test-reverse-stop" || mode == L"--self-test-reverse-abort";
     const bool guiWorker = mode == L"--worker-convert" || mode == L"--worker-reverse";
     BodyOptions options;options.reverse=reverse;options.scan.progress=guiWorker;bool ultra{};
+    InstantOptions instant;
     if ((guiWorker ? argc < 7 : argc < 6) ||
         (mode != L"--convert" && !reverse && !guiWorker && mode != L"--self-test" && mode != L"--self-test-abort" && mode != L"--self-test-stop")) {
-        std::puts("usage: docx-math-convert --convert <input.docx> <new-output.docx> <new-report.json> <paragraph|size=pt|task.eqp> [MathType-directory] [--scope=all|inline|display] [--numbers]"); return 2;
+        std::puts("usage: docx-math-convert --convert <input.doc|docx> <new-output, same format> <new-report.json> <paragraph|size=pt|task.eqp> [MathType-directory] [--scope=all|inline|display] [--numbers]"); return 2;
     }
     const bool selfTest = mode == L"--self-test" || mode == L"--self-test-abort" || mode == L"--self-test-reverse" || mode == L"--self-test-reverse-abort";
     const bool abortTest = mode == L"--self-test-abort" || mode == L"--self-test-reverse-abort";
@@ -167,9 +218,15 @@ int convertMain(int argc, wchar_t** argv) {
         std::puts("UI_PHASE PREPARING");
         std::wstring installProblem;
         std::wstring explicitInstall,targetList;ExperimentalOptions experimentalOptions;
+        const wchar_t* numberFormat=nullptr;
         for(int i=guiWorker?7:6;i<argc;++i) {
             const std::wstring argument=argv[i];
-            if(argument==L"--scope=all")options.scan.scope=EquationScope::All;
+            if(argument.rfind(L"--instant=",0)==0){
+                require(instant.action==InstantAction::None,"Duplicate instant action");
+                instant.action=parseInstantAction(argument.substr(10));
+            }
+            else if(argument==L"--recognize-headings")instant.recognizeHeadings=true;
+            else if(argument==L"--scope=all")options.scan.scope=EquationScope::All;
             else if(argument==L"--experimental-fast")options.scan.fast=true;
             else if(argument==L"--ultra")ultra=true;
             else if(argument==L"--skip-omml")options.scan.convertOmml=false;
@@ -184,22 +241,42 @@ int convertMain(int argc, wchar_t** argv) {
             else if(argument==L"--scope=inline")options.scan.scope=EquationScope::Inline;
             else if(argument==L"--scope=display")options.scan.scope=EquationScope::Display;
             else if(argument==L"--numbers")options.addRightNumbers=true;
+            else if(argument==L"--keep-right-numbers")options.keepRightNumbers=true;
             else if(argument==L"--number-custom")options.numbering.custom=true;
             else if(argument.rfind(L"--inline-spacing=",0)==0)options.inlineSpacing=parseSpacing(argument.substr(17));
             else if(argument.rfind(L"--display-spacing=",0)==0)options.displaySpacing=parseSpacing(argument.substr(18));
-            else if(argument.rfind(L"--number-format=",0)==0)options.numbering.format=argument.substr(16);
+            else if(argument.rfind(L"--number-format=",0)==0)numberFormat=argv[i]+16;
             else if(argument.rfind(L"--number-start=",0)==0){const auto value=settingNumber(argument.substr(15),1,999999);require(value==std::floor(value),"Integer start required");options.numbering.start=static_cast<long>(value);}
             else if(argument.rfind(L"--number-chapter=",0)==0){const auto value=settingNumber(argument.substr(17),1,999999);require(value==std::floor(value),"Integer chapter required");options.numbering.chapter=static_cast<long>(value);}
             else if(argument.rfind(L"--number-section=",0)==0){const auto value=settingNumber(argument.substr(17),1,999999);require(value==std::floor(value),"Integer section required");options.numbering.section=static_cast<long>(value);}
             else {require(argument.rfind(L"--",0)!=0&&explicitInstall.empty(),"Unknown or duplicate conversion argument");explicitInstall=absolutePath(argv[i]);}
         }
+        if(numberFormat)options.numbering.format=numberFormat;
+        else if(instant.action==InstantAction::RebuildNumbers)options.numbering.format=defaultRebuildNumberFormat;
         require(!reverse||!options.addRightNumbers,"Reverse cannot add equation numbers");
+        require(reverse||!options.keepRightNumbers,"Keeping right numbers is a reverse export option");
         require(!reverse||(!options.inlineSpacing.mode&&!options.displaySpacing.mode),"Reverse preserves paragraph spacing");
-        if(options.addRightNumbers)numberParts(options.numbering,options.numbering.start);
-        const auto install = explicitInstall.empty()?findMathTypeInstall(installProblem):explicitInstall;
-        if (!install.empty()) installProblem=mathTypeInstallProblem(install);
-        require(installProblem.empty(),utf8(installProblem).c_str());
-        std::printf("MATHTYPE_DIRECTORY %s\n",wireHex(utf8(install)).c_str());
+        const bool immediate = instant.action != InstantAction::None;
+        require(!instant.recognizeHeadings||instant.action==InstantAction::RebuildNumbers,"Heading recognition requires right-number rebuild");
+        if (immediate) {
+            require(!reverse&&!ultra&&!selfTest&&!abortTest&&!stopTest&&!options.scan.fast&&!options.addRightNumbers&&
+                    targetList.empty()&&!experimentalOptions.enabled()&&!options.inlineSpacing.mode&&!options.displaySpacing.mode&&
+                    options.scan.scope==EquationScope::All&&options.scan.convertOmml,
+                    "Instant processing requires its own task");
+            instant.numbering = options.numbering;
+            if(instant.action==InstantAction::RebuildNumbers)
+                require(options.numbering.start==1&&options.numbering.chapter==1&&options.numbering.section==1,"Right-number rebuild uses document chapter breaks, without starting values");
+        }
+        if(options.addRightNumbers || instant.action == InstantAction::FormatNumbers || instant.action == InstantAction::AddRightNumbers || instant.action==InstantAction::RebuildNumbers)
+            numberParts(options.numbering,options.numbering.start);
+        const auto requireInstall = [&] {
+            const auto install = explicitInstall.empty()?findMathTypeInstall(installProblem):explicitInstall;
+            if (!install.empty()) installProblem=mathTypeInstallProblem(install);
+            require(installProblem.empty()&&!install.empty(),utf8(installProblem).c_str());
+            std::printf("MATHTYPE_DIRECTORY %s\n",wireHex(utf8(install)).c_str());
+            return install;
+        };
+        const auto install = immediate ? std::wstring() : requireInstall();
         const auto stopFile = guiWorker ? absolutePath(argv[6]) : L"";
         options.stopFile=stopFile;
         const auto input = absolutePath(argv[2]), report = absolutePath(argv[4]);
@@ -221,48 +298,81 @@ int convertMain(int argc, wchar_t** argv) {
             options.scan.exactTargets=true;
         }
         if(ultra){
-            require(!options.scan.fast&&!reverse&&fixedSize&&!selfTest&&!stopTest&&!experimentalOptions.enabled()&&options.scan.convertOmml&&options.scan.scope==EquationScope::All,"ULTRA_UNSUPPORTED_SETTINGS");
+            require(!options.scan.fast&&(reverse||fixedSize)&&!selfTest&&!stopTest&&!experimentalOptions.enabled()&&options.scan.convertOmml&&options.scan.scope==EquationScope::All,"ULTRA_UNSUPPORTED_SETTINGS");
             require(!options.inlineSpacing.mode&&!options.displaySpacing.mode&&!options.numbering.custom&&options.numbering.format==L"(#E1)"&&options.numbering.start==1&&options.numbering.chapter==1&&options.numbering.section==1,"ULTRA_UNSUPPORTED_SETTINGS");
         }
         require(!reverse || eqp == L"bracket" || eqp == L"dollar", "Reverse display delimiter must be bracket or dollar");
         output = absolutePath(argv[3]);
-        require(input.size() > 5 && _wcsicmp(input.c_str() + input.size() - 5, L".docx") == 0 &&
-                output.size() > 5 && _wcsicmp(output.c_str() + output.size() - 5, L".docx") == 0, "DOCX input/output required");
+        options.legacyOutput=legacyWordFile(input);
+        require(supportedWordFile(input)&&supportedWordFile(output)&&legacyWordFile(output)==options.legacyOutput,
+                "DOC/DOCX input and matching output extension required");
         require(_wcsicmp(input.c_str(), output.c_str()) != 0 && _wcsicmp(output.c_str(), report.c_str()) != 0, "Distinct input/output/report paths required");
         require(GetFileAttributesW(output.c_str()) == INVALID_FILE_ATTRIBUTES, "Output already exists");
         require(GetFileAttributesW(report.c_str()) == INVALID_FILE_ATTRIBUTES, "Report already exists");
         if (selfTest) require(GetFileAttributesW((output + L".pdf").c_str()) == INVALID_FILE_ATTRIBUTES, "Test preview already exists");
-        requireDocxZip(input);
-        if (!reverse&&!followSize&&!fixedSize) require(GetFileAttributesW(eqp.c_str()) != INVALID_FILE_ATTRIBUTES, "Task EQP required");
+        if(!options.legacyOutput)requireDocxZip(input);
+        if (!immediate&&!reverse&&!followSize&&!fixedSize) require(GetFileAttributesW(eqp.c_str()) != INVALID_FILE_ATTRIBUTES, "Task EQP required");
         sourceLock = CreateFileW(input.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if(sourceLock==INVALID_HANDLE_VALUE)throw std::runtime_error("Lock source against concurrent writes during copy and conversion (Win32="+std::to_string(GetLastError())+")");
         if(options.scan.exactTargets)require(lockedSourceSha256(sourceLock)==targetSourceSha,"TARGET_SOURCE_CHANGED");
         const auto suffix = L".work-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
         candidate=output+suffix+L".docx";stagedReport=report+suffix+L".tmp";sizePreferencePath=candidate+L".eqp";
+        const auto packageInput=options.legacyOutput?output+suffix+L".source.docx":input;
+        if(options.legacyOutput)prepareLegacyDocx(input,packageInput);
         // 三档共用已登记副本的发布和取消清理，不在极速路径重新实现任务提交协议。
         auto publish=[&](const std::string& reportText,bool preview){
+            auto deliverable=candidate;
+            if(options.legacyOutput){
+                deliverable=output+suffix+L".doc";
+                saveWordFormat(candidate,deliverable,true);
+                require(DeleteFileW(candidate.c_str())!=0&&DeleteFileW(packageInput.c_str())!=0,"Remove private DOCX working copies");
+                candidateOwned=false;
+            }
             require(CloseHandle(sourceLock)!=0,"Release original DOCX lock");sourceLock=INVALID_HANDLE_VALUE;
             std::puts("UI_PHASE PUBLISHING");taskTestBoundary(L"BEFORE_PUBLISH");taskReservePrivatePath(stagedReport);
             std::puts("UI_PHASE REPORT_WRITE");writeNewText(stagedReport,reportText);reportOwned=true;
             StageProgress publication("PUBLISH_FILES",preview?3:2,options.scan.progress);
             if(options.scan.progress)std::printf("UI_STAGE_PROGRESS PUBLISH_DOCUMENT %zu %zu\n",publication.completed,publication.total);
-            taskMove(candidate,output);publication.advance();taskTestBoundary(L"AFTER_OUTPUT_MOVE");candidateOwned=false;outputOwned=true;
+            taskMove(deliverable,output);publication.advance();taskTestBoundary(L"AFTER_OUTPUT_MOVE");candidateOwned=false;outputOwned=true;
             if(preview){if(options.scan.progress)std::printf("UI_STAGE_PROGRESS PUBLISH_PREVIEW %zu %zu\n",publication.completed,publication.total);taskMove(candidate+L".pdf",output+L".pdf");publication.advance();previewOwned=false;publishedPreviewOwned=true;}
             if(options.scan.progress)std::printf("UI_STAGE_PROGRESS PUBLISH_REPORT %zu %zu\n",publication.completed,publication.total);
             taskMove(stagedReport,report);reportOwned=false;publication.advance();taskCommit();taskTestBoundary(L"AFTER_COMMIT");outputOwned=false;publishedPreviewOwned=false;
         };
-        if(ultra){
-            std::puts("UI_VALIDATION_SKIPPED ULTRA");taskCopy(input,candidate);candidateOwned=true;
+        if (immediate) {
+            taskCopy(packageInput, candidate);
+            candidateOwned = true;
+            InstantResult result;
+            const bool packageAction = instant.action == InstantAction::RemoveNumbers || instant.action == InstantAction::AddRightNumbers || instant.action == InstantAction::RebuildNumbers;
+            const bool usedPackage = packageAction && processInstantPackage(candidate, instant, result);
+            if (!usedPackage) {
+                require(instant.action != InstantAction::RemoveNumbers, "INSTANT_REMOVE_PACKAGE_UNSUPPORTED");
+                result = processInstantWord(candidate, instant, guiWorker);
+            }
+            const char* outcome = result.skipped ? "PARTIAL" : "COMPLETE";
+            const std::string details = "{\"Action\":" + quote(instantName(instant.action)) + ",\"Input\":" + quote(input) +
+                ",\"Output\":" + quote(output) + ",\"Backend\":\"" + (usedPackage ? "Package" : "MathType") +
+                "\",\"Status\":\"" + outcome + "\",\"Changed\":" + std::to_string(result.changed) +
+                ",\"Skipped\":" + std::to_string(result.skipped) + ",\"References\":" + std::to_string(result.references) +
+                ",\"ChapterBreaksInserted\":"+std::to_string(result.chapterBreaks)+",\"NumbersFormatted\":"+std::to_string(result.formatted)+",\"ChapterBreaksRemoved\":"+std::to_string(result.removedBreaks)+"}\n";
+            std::puts("UI_PHASE REPORT_BUILD");
+            publish(details, false);
+            std::printf("UI_INSTANT_SUMMARY %zu %zu %zu %d %zu %zu %zu\n",result.changed,result.skipped,result.references,usedPackage?1:0,result.chapterBreaks,result.formatted,result.removedBreaks);
+            std::printf("UI_CONVERT_SUMMARY %s %zu %zu 0 0 %zu\n", outcome, result.changed, result.changed, result.skipped);
+            std::puts("BATCH_CONVERSION_PASSED");
+            code = 0;
+        }else if(ultra){
+            std::puts("UI_VALIDATION_SKIPPED ULTRA");taskCopy(packageInput,candidate);candidateOwned=true;
             MathTypeApi api(install);UltraOptions settings;settings.points=requestedPoints;settings.numbers=options.addRightNumbers;settings.progress=guiWorker;settings.stopFile=stopFile;
+            settings.reverse=reverse;settings.dollar=eqp==L"dollar";settings.keepRightNumbers=options.keepRightNumbers;
             const auto result=convertUltra(api,candidate,settings,timings);
-            std::puts("UI_PHASE REPORT_BUILD");publish(ultraReport(input,output,requestedPoints,result),false);
+            std::puts("UI_PHASE REPORT_BUILD");publish(ultraReport(input,output,settings,result),false);
             const size_t rejected=static_cast<size_t>(std::count_if(result.problems.begin(),result.problems.end(),[](const UltraProblem& problem){return problem.rejected;}));
             std::puts("UI_PHASE RESULT_SUMMARY");std::puts("UI_LAYOUT_CHECKED 0");
             std::printf("UI_CONVERT_SUMMARY %s %zu %zu %zu 0 %zu\n",result.remaining||result.failed?"PARTIAL":"COMPLETE",result.targets,result.succeeded,result.failed,rejected);
             std::puts("BATCH_CONVERSION_PASSED");code=0;
         }else{
         // 快速模式只读取排版所需的样式，不建立原生资产与关系核验基线。
-        const auto originalPackage = inspectPackage(input,options.scan.fast?nullptr:"INPUT_PARTS",options.scan.fast,options.scan.progress);
+        const auto originalPackage = inspectPackage(packageInput,options.scan.fast?nullptr:"INPUT_PARTS",options.scan.fast,options.scan.progress);
         // 文件字节只读对比；输入同时保持只读共享锁，不能在扫描后被其他程序改写。
         auto readOriginal = [&](const std::vector<char>* expected=nullptr) {
             // 复用始终持有的原件句柄；末尾仍逐字节核对，只省去重新打开、重复扩容和第二份整文件缓冲。
@@ -281,8 +391,10 @@ int convertMain(int argc, wchar_t** argv) {
         if(!options.scan.fast)std::puts("TIMING_STAGE SOURCE_SNAPSHOT");
         const auto originalBytes = options.scan.fast?std::vector<char>():readOriginal();
         std::puts("TIMING_STAGE COPY_AND_LINKS");
-        taskCopy(input, candidate); candidateOwned = true;
+        taskCopy(packageInput, candidate); candidateOwned = true;
         const auto linkUpdates=setDocxLinkUpdates(candidate,nullptr,&options.formulaTabs);
+        const auto unnumbered=reverse&&!options.keepRightNumbers?unnumberedExportCopy(candidate):nullptr;
+        if(unnumbered)options.unnumberedCopy=unnumbered->path;
         std::puts("UI_PHASE OPENING");
         WordSession word;
         auto documents = get(word.application.Get(), L"Documents");
@@ -296,7 +408,7 @@ int convertMain(int argc, wchar_t** argv) {
             {candidate.c_str(), false, false, false, Value(), Value(), false, Value(), Value(), Value(), Value(), false}));
         require(!boolProperty(word.document.Get(), L"ReadOnly"), "Task copy must be writable");
         MathTypeApi api(install);
-        auto body=convertBody(word,api,input,candidate,eqp,originalPackage,options,experimentalOptions,sizePreferencePath,sizePreferenceOwned,previewOwned,timings);
+        auto body=convertBody(word,api,packageInput,candidate,eqp,originalPackage,options,experimentalOptions,sizePreferencePath,sizePreferenceOwned,previewOwned,timings);
         auto& scan=body.scan;auto& outcomes=body.outcomes;auto& issues=body.issues;auto& experimental=body.experimental;
         const auto& experimentalSkip=body.experimentalSkip;const auto& afterPackage=body.package;
         const auto total=body.total,completed=body.completed,succeeded=body.succeeded;

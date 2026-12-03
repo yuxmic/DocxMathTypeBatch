@@ -22,7 +22,8 @@ param(
     [ValidateRange(5,3600)][int]$TimeoutSeconds=120,
     [switch]$UltraConversion,
     [string]$ScanReportPath,
-    [int[]]$TargetId
+    [int[]]$TargetId,
+    [switch]$KeepRightNumbers
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -32,10 +33,12 @@ try{
     # PowerShell 的 ValidateSet 接受大小写变体，传给区分大小写的原生参数前统一拼写。
     $Scope=$Scope.ToLowerInvariant();$DisplayDelimiter=$DisplayDelimiter.ToLowerInvariant()
     $inputFile=[IO.Path]::GetFullPath($InputPath);$outputFile=[IO.Path]::GetFullPath($OutputPath)
-    if(-not [IO.File]::Exists($inputFile) -or [IO.Path]::GetExtension($inputFile) -ine '.docx'){Throw-ConverterError 'INVALID_INPUT' '输入必须是已保存的 DOCX 文件。'}
-    if([IO.Path]::GetExtension($outputFile) -ine '.docx' -or [IO.File]::Exists($outputFile) -or [IO.Directory]::Exists($outputFile)){Throw-ConverterError 'OUTPUT_EXISTS_OR_INVALID' '输出必须是尚未存在的 DOCX 路径。'}
+    $extension=[IO.Path]::GetExtension($inputFile)
+    if(-not [IO.File]::Exists($inputFile) -or $extension -notin '.doc','.docx'){Throw-ConverterError 'INVALID_INPUT' '输入必须是已保存的 DOC 或 DOCX 文件。'}
+    if([IO.Path]::GetExtension($outputFile) -ine $extension -or [IO.File]::Exists($outputFile) -or [IO.Directory]::Exists($outputFile)){Throw-ConverterError 'OUTPUT_EXISTS_OR_INVALID' '输出路径必须尚未存在，且扩展名与输入相同。'}
     if(-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($outputFile))){Throw-ConverterError 'OUTPUT_DIRECTORY_MISSING' '请先创建输出文件夹。'}
     $reverse=$Direction -eq 'ToLatex'
+    if($KeepRightNumbers -and -not $reverse){Throw-ConverterError 'INVALID_OPTIONS' '保留右编号仅适用于反向导出。'}
     $targeted=$PSBoundParameters.ContainsKey('ScanReportPath') -or $PSBoundParameters.ContainsKey('TargetId')
     if($targeted){
         if(-not $ScanReportPath -or -not $TargetId.Count){Throw-ConverterError 'TARGET_SELECTION_INVALID' '必须同时指定扫描清单路径和至少一个公式 ID。'}
@@ -45,16 +48,17 @@ try{
         }
     }
     if($UltraConversion){
-        if($null -eq $FontSize){Throw-ConverterError 'INVALID_OPTIONS' '极速模式必须通过 -FontSize 指定字号。'}
-        if($reverse -or $FastConversion -or $SkipOmml -or $Scope -ne 'all' -or $Tables -or $Textboxes -or $Headers -or $Notes -or
+        if(-not $reverse -and $null -eq $FontSize){Throw-ConverterError 'INVALID_OPTIONS' '正向极速必须通过 -FontSize 指定字号。'}
+        if($FastConversion -or $SkipOmml -or $Scope -ne 'all' -or $Tables -or $Textboxes -or $Headers -or $Notes -or
            $InlineSpacing -ne 'follow' -or $DisplaySpacing -ne 'follow' -or $CustomNumber -or $NumberFormat -cne '(#E1)' -or
            $NumberStart -ne 1 -or $NumberChapter -ne 1 -or $NumberSection -ne 1){
-            Throw-ConverterError 'INVALID_OPTIONS' '极速模式只支持正向转换全部正文 LaTeX 和 Word 原生公式、固定字号及可选默认右编号。'
+            Throw-ConverterError 'INVALID_OPTIONS' '极速处理全部正文普通段落。正向支持指定字号及默认右编号，反向支持行外定界符和保留右编号。'
         }
     }
     if($reverse -and ($RightNumbers -or $null -ne $FontSize -or $InlineSpacing -ne 'follow' -or $DisplaySpacing -ne 'follow')){Throw-ConverterError 'INVALID_OPTIONS' '反向转换不添加编号，也不设置字号或段落行距。'}
     if($null -ne $FontSize -and (-not ($FontSize -ge 1 -and $FontSize -le 256))){Throw-ConverterError 'INVALID_OPTIONS' '字号范围为 1–256 磅。'}
     $connection=Get-ConverterConnection
+    if($UltraConversion -and $reverse -and -not $connection.Description.UltraReverse){Throw-ConverterError 'UNSUPPORTED_OPTION' '包内 EXE 尚未支持极速反向，请更新完整 Skill 包。'}
     if($UltraConversion -and 'Ultra' -notin $connection.Description.ConversionModes){Throw-ConverterError 'UNSUPPORTED_OPTION' '包内 EXE 不支持极速转换，请更新完整 Skill 包。'}
     if($FastConversion -and -not $connection.Description.ExperimentalFastConversion){Throw-ConverterError 'UNSUPPORTED_OPTION' '当前 EXE 不支持实验性快速转换，请更新程序。'}
     if($SkipOmml -and -not $reverse -and -not $connection.Description.OptionalOmmlConversion){Throw-ConverterError 'UNSUPPORTED_OPTION' '当前 EXE 不支持保留 Word 原生公式的选项，请更新程序。'}
@@ -68,6 +72,7 @@ try{
     $reportPath=Join-Path $task 'result.json';$stopFile=Join-Path $task 'stop.flag';$logPath=Join-Path $task 'worker.log'
     $style=if($reverse){$DisplayDelimiter}elseif($null -ne $FontSize){'size='+$FontSize.ToString('0.##',[Globalization.CultureInfo]::InvariantCulture)}else{'paragraph'}
     $arguments=@($(if($reverse){'--worker-reverse'}else{'--worker-convert'}),$inputFile,$outputFile,$reportPath,$style,$stopFile,('--scope='+$Scope))
+    if($KeepRightNumbers){$arguments+='--keep-right-numbers'}
     if($RightNumbers){$arguments+=@('--numbers',('--number-format='+$NumberFormat),('--number-start='+$NumberStart),('--number-chapter='+$NumberChapter),('--number-section='+$NumberSection));if($CustomNumber){$arguments+='--number-custom'}}
     if(-not $reverse){$arguments+=@(('--inline-spacing='+$InlineSpacing),('--display-spacing='+$DisplaySpacing))}
     foreach($entry in @(@($Tables,'tables'),@($Textboxes,'textboxes'),@($Headers,'headers'),@($Notes,'notes'))){if($entry[0]){$arguments+='--experimental-'+$entry[1]}}
@@ -87,9 +92,10 @@ try{
     }else{
         if(-not [IO.File]::Exists($reportPath) -or -not [IO.File]::Exists($outputFile)){Throw-ConverterError 'INVALID_RESULT' '程序退出成功，但输出或报告缺失。'}
         $report=[IO.File]::ReadAllText($reportPath,[Text.Encoding]::UTF8)|ConvertFrom-Json
-        # 极速报告不进行 Word 重开，单独核对实际模式和未核验标志。
+        # DOC 极速仍由 Word 读写旧格式。公式核验标志与格式读写分别核对。
         $validMode=if($UltraConversion){
-            $report.ConversionMode -eq 'Ultra' -and $report.Validation -eq 'NONE' -and $report.WordStarted -eq $false -and $report.WordReopenVerified -eq $false
+            $report.ConversionMode -eq 'Ultra' -and $report.Validation -eq 'NONE' -and $report.WordStarted -eq ($extension -ieq '.doc') -and $report.WordReopenVerified -eq $false -and
+                (-not $reverse -or ($report.Direction -eq 'REVERSE' -and $report.DisplayDelimiter -eq $DisplayDelimiter -and $report.KeepRightNumbers -eq [bool]$KeepRightNumbers))
         }else{
             $report.ConversionMode -ne 'Ultra' -and ($FastConversion -or ($report.OriginalFileBytesUnchanged -and $report.WordReopenVerified))
         }
@@ -100,7 +106,7 @@ try{
         })
         $issues=@($report.Issues|ForEach-Object{
             $item=ConvertTo-ConverterProblem $_ 'PROCESSING_ISSUE' $null;$item.Key=$_.Key;$item.OriginalPreserved=$_.OriginalPreserved
-            if($UltraConversion){$item.BodyBlock=$_.BodyBlock}
+            if($UltraConversion){$item.BodyBlock=$_.BodyBlock;if($_.Status){$item.Status=$_.Status}}
             $item
         })
         $warnings=@($report.Warnings|ForEach-Object{
@@ -108,7 +114,8 @@ try{
         })
         $mode=if($UltraConversion){'Ultra'}elseif($FastConversion){'Fast'}else{'Standard'}
         $verification=if($UltraConversion){'ULTRA_UNVERIFIED'}elseif($FastConversion){'FAST_UNVERIFIED'}else{'STANDARD_VERIFIED'}
-        $finished=[ordered]@{SchemaVersion=1;Event='FINISHED';Status=$report.Status;ExitCode=0;ApplicationVersion=$report.ApplicationVersion;ConvertOmml=$(if($UltraConversion){$true}else{$report.ConvertOmml});FastConversion=[bool]$report.FastConversion;ConversionMode=$mode;VerificationMode=$verification;Validation=$report.Validation;Output=$outputFile;ReportPath=$reportPath;TaskDirectory=$task;StopFile=$stopFile;LogPath=$logPath;Targets=$report.Targets;Succeeded=$report.Succeeded;FailedPreserved=$report.FailedPreserved;FailedUnverified=$report.FailedUnverified;RejectedPreserved=$report.RejectedPreserved;NotAttempted=$report.NotAttempted;NumbersAdded=$report.NumbersAdded;NumbersUpdated=$report.NumbersUpdated;NumberReferencesUpdated=$report.NumberReferencesUpdated;ExistingDisplaysFormatted=$report.ExistingDisplaysFormatted;Issues=$issues;Warnings=$warnings;LayoutWarningsChecked=[bool]$report.LayoutWarningsChecked;LayoutWarningScope=$report.LayoutWarningScope;PreservedItems=$preserved;OriginalFileBytesUnchanged=$report.OriginalFileBytesUnchanged;WordStarted=$report.WordStarted;WordReopenVerified=$report.WordReopenVerified;MathematicalEquivalenceVerified=$false}
+        $finished=[ordered]@{SchemaVersion=1;Event='FINISHED';Status=$report.Status;ExitCode=0;ApplicationVersion=$report.ApplicationVersion;ConvertOmml=$(if($UltraConversion){-not $reverse}else{$report.ConvertOmml});FastConversion=[bool]$report.FastConversion;ConversionMode=$mode;VerificationMode=$verification;Validation=$report.Validation;Output=$outputFile;ReportPath=$reportPath;TaskDirectory=$task;StopFile=$stopFile;LogPath=$logPath;Targets=$report.Targets;Succeeded=$report.Succeeded;FailedPreserved=$report.FailedPreserved;FailedUnverified=$report.FailedUnverified;RejectedPreserved=$report.RejectedPreserved;NotAttempted=$report.NotAttempted;NumbersAdded=$report.NumbersAdded;NumbersUpdated=$report.NumbersUpdated;NumberReferencesUpdated=$report.NumberReferencesUpdated;ExistingDisplaysFormatted=$report.ExistingDisplaysFormatted;Issues=$issues;Warnings=$warnings;LayoutWarningsChecked=[bool]$report.LayoutWarningsChecked;LayoutWarningScope=$report.LayoutWarningScope;PreservedItems=$preserved;OriginalFileBytesUnchanged=$report.OriginalFileBytesUnchanged;WordStarted=$report.WordStarted;WordReopenVerified=$report.WordReopenVerified;MathematicalEquivalenceVerified=$false}
+        if($reverse){$finished['ExportedMathType']=$report.ExportedMathType;$finished['NormalizedLatex']=$report.NormalizedLatex;$finished['KeepRightNumbers']=$report.KeepRightNumbers;$finished['DisplayDelimiter']=$report.DisplayDelimiter}
         if($targeted){$finished['TargetedBodyConversion']=$true;$finished['SelectedTargetIds']=$TargetId;$finished['UnselectedFormulas']=$report.UnselectedFormulas}
         Write-ConverterJson $finished
     }

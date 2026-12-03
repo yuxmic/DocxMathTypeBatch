@@ -30,6 +30,7 @@ struct ExperimentalSourceRegion {
     std::wstring key;
     SourcePosition position;
     std::vector<ExperimentalSourceItem> items;
+    bool numberingRemoved{};
 };
 using ExperimentalSourceLocations=std::vector<ExperimentalSourceRegion>;
 ExperimentalSourceLocations captureExperimentalSourceLocations(IDispatch* document,const std::wstring& path,

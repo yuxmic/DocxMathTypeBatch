@@ -53,6 +53,7 @@ static std::wstring reasonText(const std::wstring& reason) {
     if (reason == L"OMML_UNSUPPORTED_OGHAM_SPACE") return L"MathType 无法保留欧甘空格的可见字形，原公式保留";
     if (reason == L"STOP_REQUESTED") return L"已安全停止，尚未转换";
     if (reason == L"UNSUPPORTED_NON_ASCII_EXPORT") return L"导出内容含当前不支持的非 ASCII 字符，原对象保留";
+    if (reason == L"Translate actual native equation") return L"MathType 翻译器未能导出此公式";
     if (reason == L"UNSUPPORTED_OR_INVALID_NATIVE_EXPORT") return L"导出内容为空、含换行或无法校验，原对象保留";
     if (reason == L"UNREADABLE_MATHTYPE_NATIVE") return L"未能读取原生公式，原对象保留";
     if (reason == L"UNSUPPORTED_TEX_COMMENT") return L"公式含未转义的百分号注释，原式保留；百分号符号请写为 \\%";
@@ -66,7 +67,8 @@ static std::wstring reasonText(const std::wstring& reason) {
     if (reason == L"LINKED_MATHTYPE_PRESERVED") return L"链接型 MathType 对象暂不导出";
     if (reason == L"UNSUPPORTED_MATHTYPE_CLASS") return L"当前不支持此 MathType 对象类型，原对象保留";
     if (reason == L"NO_TARGET_FORMULAS") return L"未找到需要转换的公式，请检查定界符及公式模式";
-    if (reason == L"ULTRA_UNSUPPORTED_SETTINGS") return L"当前设置不适用于极速模式：支持所有正文 LaTeX 与 OMML、指定字号和默认右编号";
+    if (reason == L"ULTRA_UNSUPPORTED_SETTINGS") return L"极速处理全部正文普通段落。正向使用指定字号及默认编号，反向可选行外定界符和保留右编号。";
+    if (reason == L"Unsupported MathType object or enclosing field") return L"公式使用了链接对象或嵌套等特殊域结构，已保留原对象。";
     if (reason == L"ULTRA_EXISTING_NUMBERS") return L"文档已有 MathType 编号，极速模式不能重复添加编号";
     if (reason == L"ULTRA_SINGLE_SECTION_REQUIRED") return L"文档包含多个节，极速模式暂不支持为它添加右编号";
     if (reason == L"ULTRA_SINGLE_COLUMN_REQUIRED") return L"文档采用多栏排版，极速模式暂不支持为它添加右编号";
@@ -88,6 +90,10 @@ static std::wstring reasonText(const std::wstring& reason) {
     if (reason == L"Task copy must be writable") return L"任务文档为只读状态，无法写入转换结果";
     if (reason == L"Disable revision tracking in source before batch conversion") return L"文件开启修订，请先关闭修订并保存后重试。";
     if (reason == L"Protected document cannot be converted") return L"文件已限制编辑，请解除编辑限制后重试。";
+    if (reason == L"INSTANT_PROTECTED_OR_TRACKED") return L"文件开启修订或已限制编辑，请关闭后保存并重试";
+    if (reason == L"INSTANT_REMOVE_PACKAGE_UNSUPPORTED") return L"无法安全识别该文档中的编号域和引用，文件已保留";
+    if (reason == L"INSTANT_MATHTYPE_TEMPLATE_MISSING") return L"找不到本机 MathType 的 Word 命令模板，请检查 MathType 安装";
+    if (reason == L"INSTANT_CHAPTER_BREAK_NOT_INSERTED") return L"未能确认 MathType 插入了章节符，本次结果未交付";
     if (reason == L"Existing output directory required") return L"输出文件夹不存在或无法访问，请重新选择保存位置";
     if (reason == L"Create independent task copy" || reason == L"Reserve independent task copy" || reason == L"Fill reserved task copy") return L"无法在输出文件夹创建文档工作副本，请检查写入权限和磁盘剩余空间";
     if (reason == L"Publish verified file without overwrite") return L"无法交付输出文件，请检查目标文件是否被占用、文件夹写入权限及磁盘剩余空间";
@@ -157,6 +163,19 @@ WorkerUpdate WorkerState::read(const std::string& value) {
     if(kind=="UI_COMMIT_READY")return {cancelling?WorkerEvent::None:WorkerEvent::CommitReady};
     // 停止后继续展示后台释放与清理，结果统计和交付确认仍不得恢复。
     if(cancelling&&kind!="UI_ERROR"&&kind!="UI_PHASE"&&kind!="UI_STAGE_PROGRESS")return {};
+    if(kind=="UI_INSTANT_SUMMARY"){
+        size_t changed{},skipped{},references{};int usedPackage{};
+        require(static_cast<bool>(stream>>changed>>skipped>>references>>usedPackage),"Instant processing counters");
+        instantSummary=std::wstring(usedPackage?L"DOCX 包处理":L"MathType 原生处理")+
+            L" · 处理 "+std::to_wstring(changed)+L" 项，跳过 "+std::to_wstring(skipped)+L" 项";
+        if(references)instantSummary+=L"，处理引用 "+std::to_wstring(references)+L" 处";
+        size_t breaks{},formatted{};if(stream>>breaks>>formatted){
+            if(breaks)instantSummary+=L"，新增章节符 "+std::to_wstring(breaks)+L" 个";
+            if(formatted)instantSummary+=L"，格式化编号 "+std::to_wstring(formatted)+L" 个";
+            size_t removed{};if(stream>>removed&&removed)instantSummary+=L"，清理旧章节符 "+std::to_wstring(removed)+L" 个";
+        }
+        return {};
+    }
     if(kind=="UI_LAYOUT_CHECKED"){
         int checked{};require(static_cast<bool>(stream>>checked)&&(checked==0||checked==1),"Layout check result");layoutChecked=checked!=0;return {};
     }
@@ -191,8 +210,8 @@ WorkerUpdate WorkerState::read(const std::string& value) {
     if(kind=="UI_PROCESSING_ISSUE"){
         std::string region,stage,reason,location;require(static_cast<bool>(stream>>region>>stage>>reason>>location),"Processing issue record");const auto step=unhex(stage);
         std::string source;stream>>source;
-        const auto detail=step==L"SCANNING"?L"该式未转换，原文保留。":unverifiedMode(mode)?L"转换过程中发生错误，当前输出未经核验。":step==L"NUMBERING"?L"本次编号及引用修改已撤回，公式转换结果保留。":step==L"FORMATTING"?L"本段排版未更新，原公式及段落格式保留。":L"该区域未转换，原内容保留。";
-        addProblem({0,unhex(region),unhex(location),unhex(source),unhex(reason),step==L"SCANNING"?L"REJECTED_PRESERVED":unverifiedMode(mode)?L"FAILED_UNVERIFIED":L"PROCESSING_ISSUE",step},unhex(location)+L"\r\n"+unhex(region)+L"\r\n"+failureText(unhex(reason))+L"\r\n"+detail);return {};
+        const auto detail=step==L"FORMULA_EXPORTING"?L"已保留原 MathType 对象和公式预览。":step==L"SCANNING"?L"该式未转换，原文保留。":unverifiedMode(mode)?L"转换过程中发生错误，当前输出未经核验。":step==L"NUMBERING"?L"本次编号及引用修改已撤回，公式转换结果保留。":step==L"FORMATTING"?L"本段排版未更新，原公式及段落格式保留。":L"该区域未转换，原内容保留。";
+        addProblem({0,unhex(region),unhex(location),unhex(source),unhex(reason),step==L"FORMULA_EXPORTING"?L"FAILED_PRESERVED":step==L"SCANNING"?L"REJECTED_PRESERVED":unverifiedMode(mode)?L"FAILED_UNVERIFIED":L"PROCESSING_ISSUE",step},unhex(location)+L"\r\n"+unhex(region)+L"\r\n"+failureText(unhex(reason))+L"\r\n"+detail);return {};
     }
     if(kind=="UI_EXPERIMENTAL_ITEM"||kind=="UI_EXPERIMENTAL_REJECTED"){
         size_t index{};std::string region,source,reason,location;require(static_cast<bool>(stream>>index>>region>>source),"Experimental diagnostic context");
@@ -233,6 +252,8 @@ WorkerUpdate WorkerState::read(const std::string& value) {
             phase=="SCANNING_OBJECTS"?L"正在识别已有 MathType…":phase=="SOURCE_LOCATIONS"?L"正在记录原文公式位置…":phase=="INITIALIZING"?L"正在准备公式样式…":phase=="CONVERTING"?L"正在转换公式…":
             phase=="SNAPSHOT_STRUCTURE"?L"正在记录文档结构…":phase=="SNAPSHOT_OMML"?L"正在记录原生公式内容…":phase=="SNAPSHOT_BODY"?L"正在记录正文内容…":phase=="SNAPSHOT_OBJECTS"?L"正在记录已有公式内容…":
             phase=="NUMBERING"?L"正在准备公式编号…":phase=="NUMBER_CHECKPOINT"?L"正在保存编号前恢复点…":
+            phase=="INSTANT_NATIVE"?L"正在调用 MathType 编号工具…":phase=="REBUILD_NUMBERS"?L"正在处理行外公式编号…":
+            phase=="DOC_IMPORT"?L"正在读取旧版 DOC…":phase=="DOC_EXPORT"?L"正在写回并核对旧版 DOC…":
             phase=="VERIFYING"?L"正在核对公式、残留原文和文档结构…":phase=="SAVING"?L"正在保存副本…":phase=="REOPENING"?L"正在重新打开并核验新公式…":
             phase=="RESCANNING"?L"正在检查保存后的正文…":phase=="RESCANNING_OBJECTS"?L"正在检查保存后的公式对象…":phase=="CLOSING"?L"正在关闭检查文档…":
             phase=="CLOSING_WORK_COPY"?L"正在关闭工作副本…":phase=="EXITING_WORD"?L"正在结束 Word 会话…":

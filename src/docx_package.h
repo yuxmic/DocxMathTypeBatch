@@ -122,6 +122,67 @@ inline void requireDocxZip(const std::wstring& path) {
     require(zip && closed, "Unencrypted DOCX ZIP required");
 }
 
+inline bool legacyWordFile(const std::wstring& path){
+    return path.size()>4&&!_wcsicmp(path.c_str()+path.size()-4,L".doc");
+}
+inline bool supportedWordFile(const std::wstring& path){
+    return legacyWordFile(path)||(path.size()>5&&!_wcsicmp(path.c_str()+path.size()-5,L".docx"));
+}
+// 两端均为任务私有文件。Word 负责旧格式读写，转换和编号仍共用 DOCX 引擎。
+inline void saveWordFormat(const std::wstring& source,const std::wstring& target,bool toLegacy){
+    std::puts(toLegacy?"UI_PHASE DOC_EXPORT":"UI_PHASE DOC_IMPORT");
+    require(GetFileAttributesW(target.c_str())==INVALID_FILE_ATTRIBUTES,"New Word format staging path required");
+    if(!toLegacy){
+        ComPtr<IStorage> storage;ComPtr<IStream> body;
+        require(SUCCEEDED(StgOpenStorage(source.c_str(),nullptr,STGM_READ|STGM_SHARE_DENY_WRITE,nullptr,0,&storage))&&
+                SUCCEEDED(storage->OpenStream(L"WordDocument",nullptr,STGM_READ|STGM_SHARE_EXCLUSIVE,0,&body)),
+                "Word 97-2003 binary DOC required");
+        // MS-DOC 的 FibBase 前六个 16 位字包含格式标识和 fEncrypted 位。
+        WORD fib[6]{};ULONG read{};
+        require(SUCCEEDED(body->Read(fib,sizeof(fib),&read))&&read==sizeof(fib)&&fib[0]==0xA5EC,"Word 97-2003 binary DOC required");
+        require(!(fib[5]&0x0100),"请先移除 DOC 的打开密码。");
+    }
+    WordSession word;auto documents=get(word.application.Get(),L"Documents");
+    word.document=asObject(invoke(documents.Get(),L"Add",DISPATCH_METHOD,{Value(),false,Value(),false}));
+    word.verifyOwnership();
+    invoke(word.application.Get(),L"Visible",DISPATCH_PROPERTYPUT,{false});
+    invoke(word.application.Get(),L"DisplayAlerts",DISPATCH_PROPERTYPUT,{0L});
+    invoke(word.application.Get(),L"AutomationSecurity",DISPATCH_PROPERTYPUT,{3L});
+    word.disableLinkUpdates();invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();
+    auto openReadOnly=[&](const std::wstring& path){
+        return asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,
+            {path.c_str(),false,true,false,L"",Value(),false,L"",Value(),Value(),Value(),false}));
+    };
+    taskTrackWordOwner(source);word.document=openReadOnly(source);
+    require(integer(word.document.Get(),L"SaveFormat")== (toLegacy?12:0),"Unexpected Word input format");
+    if(!toLegacy){
+        require(!invoke(word.document.Get(),L"HasVBProject",DISPATCH_PROPERTYGET).v.boolVal,
+                "含 VBA 宏的 DOC 无法经 DOCX 中转保留宏，请使用无宏副本。");
+        require(integer(word.document.Get(),L"ProtectionType")==-1&&!invoke(word.document.Get(),L"TrackRevisions",DISPATCH_PROPERTYGET).v.boolVal,
+                "请先关闭文档保护与修订后再处理 DOC。");
+        require(!invoke(word.document.Get(),L"WriteReserved",DISPATCH_PROPERTYGET).v.boolVal,"请先移除 DOC 的写保护密码。");
+    }
+    auto counts=[&](){return std::make_pair(integer(get(word.document.Get(),L"InlineShapes").Get(),L"Count"),
+                                             integer(get(word.document.Get(),L"Fields").Get(),L"Count"));};
+    const auto before=counts();
+    taskReservePrivatePath(target);taskTrackWordOwner(target);
+    const long format=toLegacy?0:12;
+    invoke(word.document.Get(),L"SaveAs2",DISPATCH_METHOD,{target.c_str(),format,false,Value(),false});
+    invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();
+    if(toLegacy){
+        word.document=openReadOnly(target);
+        require(integer(word.document.Get(),L"SaveFormat")==0&&counts()==before,
+                "DOC 回读时正文的嵌入对象或域数量发生变化，已撤回本次结果。");
+    }
+    word.shutdown();
+}
+inline void prepareLegacyDocx(const std::wstring& input,const std::wstring& target){
+    const auto privateDoc=target+L".input.doc";
+    taskCopy(input,privateDoc);
+    saveWordFormat(privateDoc,target,false);
+    require(DeleteFileW(privateDoc.c_str())!=0,"Remove private legacy input");
+}
+
 inline std::wstring absolutePath(const wchar_t* path) {
     std::vector<wchar_t> buffer(32768);
     const DWORD length = GetFullPathNameW(path, static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);

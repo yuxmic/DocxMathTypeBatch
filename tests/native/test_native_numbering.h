@@ -78,5 +78,14 @@ inline void checkNativeNumbering(const std::wstring& input,const std::wstring& d
     invoke(doc,L"Save",DISPATCH_METHOD);invoke(doc,L"Close",DISPATCH_METHOD,{0L});word.document.Reset();
     word.document=asObject(invoke(docs.Get(),L"Open",DISPATCH_METHOD,{working.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),Value(),false}));doc=word.document.Get();invoke(doc,L"Activate",DISPATCH_METHOD);select(0);
     nativeMacro(word.application.Get(),L"MTUpdateFields.UpdateFields",0L,true);require(nativeNumbers(doc).size()==initial,"Native numbering survives save/reopen");exportPdf(L"reopened");
-    invoke(doc,L"Save",DISPATCH_METHOD);word.shutdown();require(sampleFileBytes(input)==original,"Native interoperability test preserves source bytes");taskMove(working,copy);taskCommit();std::printf("NATIVE_NUMBER_INTEROPERABILITY_PASSED initial=%zu\n",initial);
+    invoke(doc,L"Save",DISPATCH_METHOD);
+    if(!sections&&firstCode.find(L"SEQ MTChap")!=std::wstring::npos){
+        // 在自定义起点之前插入真正的 MathType 章符，检查原生格式化能从章内 1 重新起算。
+        select(0);invoke(word.application.Get(),L"Run",DISPATCH_METHOD,{L"MTCommand_InsertNextChapter"});
+        nativeProperty(doc,L"MTEquationNumber2",L"(#C1-#E1)");
+        nativeMacro(word.application.Get(),L"MTEqnNumFormat.UpdateEquationNumbers",0L,L"(#C1-#E1)");
+        nativeMacro(word.application.Get(),L"MTUpdateFields.UpdateFields",0L,true);
+        invoke(doc,L"ExportAsFixedFormat",DISPATCH_METHOD,{(directory+L"\\chapter-restart.pdf").c_str(),17L});
+    }
+    word.shutdown();require(sampleFileBytes(input)==original,"Native interoperability test preserves source bytes");taskMove(working,copy);taskCommit();std::printf("NATIVE_NUMBER_INTEROPERABILITY_PASSED initial=%zu\n",initial);
 }

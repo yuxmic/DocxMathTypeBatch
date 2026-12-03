@@ -56,9 +56,9 @@ void ultraTexCandidates(IXMLDOMNode* paragraph,size_t block,const std::wstring& 
     }
 }
 
-std::vector<Candidate> candidates(IXMLDOMDocument2* document,UltraResult& result,bool=false){
+std::vector<Candidate> candidates(IXMLDOMDocument2* document,UltraResult& result,const wchar_t* paragraphs=L"/w:document/w:body/*",bool reverse=false){
     std::vector<Candidate> selected;size_t block{};long fieldDepth{};
-    for(auto& paragraph:nodes(document,L"/w:document/w:body/*")){
+    for(auto& paragraph:nodes(document,paragraphs)){
         ++block;if(!select(paragraph.Get(),L"self::w:p"))continue;
         const auto first=selected.size();std::wstring text,paragraphText;std::vector<UltraTextPiece> pieces;bool ordinary=true,hasTabs=false;
         auto flush=[&](){ultraTexCandidates(paragraph.Get(),block,text,pieces,paragraphText.size()-text.size(),selected);text.clear();pieces.clear();};
@@ -81,13 +81,13 @@ std::vector<Candidate> candidates(IXMLDOMDocument2* document,UltraResult& result
                 continue;
             }
             flush();
-            if(!fieldDepth&&select(child.Get(),L"self::m:oMath")){addMath(child.Get(),child.Get(),false);continue;}
-            if(!fieldDepth&&select(child.Get(),L"self::m:oMathPara")){for(auto& math:nodes(child.Get(),L"m:oMath"))addMath(math.Get(),child.Get(),true);continue;}
+            if(!reverse&&!fieldDepth&&select(child.Get(),L"self::m:oMath")){addMath(child.Get(),child.Get(),false);continue;}
+            if(!reverse&&!fieldDepth&&select(child.Get(),L"self::m:oMathPara")){for(auto& math:nodes(child.Get(),L"m:oMath"))addMath(math.Get(),child.Get(),true);continue;}
             // 域、内容控件、修订和额外容器是扫描边界，不读取其内部文本。
             ordinary=false;
         }
         flush();
-        if(ordinary&&selected.size()==first+1){auto& item=selected.back();
+        if(!reverse&&ordinary&&selected.size()==first+1){auto& item=selected.back();
             const bool leadingOnly=ultraBlank(paragraphText.substr(0,item.textStart));
             const auto trailing=paragraphText.substr(item.textStart+item.textLength);
             item.manualNumber=leadingOnly&&manualEquationNumber(trailing);

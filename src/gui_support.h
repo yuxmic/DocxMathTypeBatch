@@ -8,10 +8,13 @@ enum Control { Title=100, Forward, Reverse, FileHeading, FilePath, Choose, Exist
     SizeSpin, StyleNote, OutputHeading, DirectoryLabel, DirectoryBox, ChooseDirectory, NameLabel, NameBox,
     OutputNote, Status, Progress, Start, Stop, OpenOutput, OpenFolder, OpenReport, Environment,
     InlineDelimiterLabel, InlineDelimiterNote, DisplayDelimiterLabel, Bracket, Dollar, FollowSize, AddNumbers,
-    QueueList, ClearQueue, AddFolder, OriginalDirectory, CustomDirectory, Advanced, Elapsed, NumberLabel, FastConversion, FastLabel, FastHelp };
+    QueueList, ClearQueue, AddFolder, OriginalDirectory, CustomDirectory, Advanced, Elapsed, NumberLabel, FastConversion, FastLabel, FastHelp,
+    InstantHeading, RebuildNumbers, RebuildHeading, RebuildAdvanced, RebuildOnly, RebuildPreview, NumberModeLabel, NumberModeHelp,
+    KeepRightNumbersLabel, KeepRightNumbers, SmartNumbering };
 
 enum class DocumentState { Pending, Running, Complete, Partial, Failed, Cancelled };
 constexpr const wchar_t* DocumentStates[]={L"待处理",L"转换中",L"完成",L"部分完成",L"失败",L"已取消"};
+struct FileStamp { BY_HANDLE_FILE_INFORMATION value{};bool valid{}; };
 struct QueuedDocument {
     std::wstring path, output, error;
     ULONGLONG bytes{};
@@ -24,6 +27,8 @@ struct QueuedDocument {
     WorkerProblem interrupted;
     std::vector<WorkerWarning> warnings;
     bool layoutChecked{};
+    FileStamp outputStamp;
+    std::wstring instantSummary;
 };
 
 inline std::wstring windowText(HWND window) {
@@ -42,6 +47,7 @@ inline std::wstring documentDetails(const QueuedDocument& item,const std::wstrin
         std::wstring text=L"文档："+item.path+L"\r\n结果："+DocumentStates[static_cast<int>(item.state)]+(unverifiedMode(item.mode)?L"（"+std::wstring(conversionModeLabel(item.mode))+L"，未核验）":L"")+L"\r\n退出码："+(item.exitCode==STILL_ACTIVE?std::wstring(L"尚未结束"):std::to_wstring(item.exitCode))+L"\r\n最后阶段："+item.stage+L"\r\n";
         if(!item.error.empty())text+=L"原因："+item.error+L"\r\n";
         else if(item.state==DocumentState::Pending){const auto& problem=environment;if(!problem.empty())text+=L"未开始原因："+problem+L"\r\n";}
+        if(!item.output.empty())text+=L"结果文件："+item.output+L"\r\n";
         text+=L"\r\n"+item.context+L"\r\n本次后台日志\r\n";
         // 诊断输出允许替换无效 UTF-8 字节，不能因日志解码影响转换结果。
         const int length=MultiByteToWideChar(CP_UTF8,0,item.trace.data(),static_cast<int>(item.trace.size()),nullptr,0);
@@ -55,10 +61,11 @@ inline std::wstring documentSummary(const QueuedDocument& item,const std::wstrin
     std::wstring text=std::wstring(DocumentStates[static_cast<int>(item.state)])+(unverifiedMode(item.mode)?L"（"+std::wstring(conversionModeLabel(item.mode))+L"）":L"")+L" · "+std::to_wstring(item.problems.size())+L" 条问题";
     if(!item.warnings.empty())text+=L" · "+std::to_wstring(item.warnings.size())+L" 条版式提醒";
     text+=L"\r\n"+name+L"\r\n";
+    if(!item.instantSummary.empty())text+=item.instantSummary+L"\r\n";
     if(item.state==DocumentState::Failed){
-        text+=item.output.empty()?L"本文件未交付转换结果。\r\n":L"结果已保存，但任务收尾未完成。\r\n";
+        text+=item.output.empty()?L"本文件未交付处理结果。\r\n":L"可打开已保存的结果。\r\n";
         if(!item.stage.empty()){const auto split=item.stage.find(L" · ");text+=L"处理阶段："+(split==std::wstring::npos?item.stage:item.stage.substr(split+3))+L"\r\n";}
-    }else if(item.state==DocumentState::Cancelled)text+=L"用户已取消，当前文件未交付转换结果。\r\n";
+    }else if(item.state==DocumentState::Cancelled)text+=item.output.empty()?L"用户已取消，本次未交付处理结果。\r\n":L"用户已取消，保留上次保存的结果。\r\n";
     else if(item.state==DocumentState::Pending)text+=environment.empty()?L"尚未开始处理。\r\n":problemReason(environment)+L"\r\n";
     else if(item.state==DocumentState::Running)text+=L"正在处理，任务结束后可查看完整问题摘要。\r\n";
     else if(item.state==DocumentState::Complete&&item.problems.empty()&&item.warnings.empty())text+=unverifiedMode(item.mode)?L"未报告转换错误，"+std::wstring(conversionModeLabel(item.mode))+L"输出未经核验。\r\n":L"未发现转换问题。\r\n";

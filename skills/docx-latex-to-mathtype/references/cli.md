@@ -1,6 +1,6 @@
-# Skill v0.2.3 调用约定
+# Skill v0.2.4 调用约定
 
-要求包内 EXE 支持 `CliContractVersion: 1`、报告 `SchemaVersion: 1`。Skill 包内包含已匹配的 v0.1.6 转换器 `bin/DocxMathTypeBatch.exe`，更新时替换完整包。文档样本、本机配置和日志由用户在本机管理。
+要求包内 EXE 支持 `CliContractVersion: 1`、报告 `SchemaVersion: 1`。Skill 包内包含已匹配的 v0.1.7 转换器 `bin/DocxMathTypeBatch.exe`，更新时替换完整包。文档样本、本机配置和日志由用户在本机管理。
 
 ## 程序路径与查询
 
@@ -14,7 +14,7 @@
 
 | 参数 | 作用 |
 |---|---|
-| `-InputPath`、`-OutputPath` | 必填；输入已存在，输出全新，父目录已创建 |
+| `-InputPath`、`-OutputPath` | 必填；输入为 DOC 或 DOCX，输出扩展名须与输入一致，输出全新，父目录已创建 |
 | `-Direction ToMathType/ToLatex` | 默认正向，反向使用 ToLatex |
 | `-Scope all/inline/display` | 默认所有基本正文；同样筛选已开启的额外区域 |
 | `-FontSize 12` | 正向指定 1–256 pt。标准与快速省略时跟随原文，极速必须指定 |
@@ -28,11 +28,11 @@
 | `-SkipOmml` | 标准或快速正向转换时保留 Word 原生公式，只转换 LaTeX。默认不传 |
 | `-ScanReportPath`、`-TargetId @(2,5)` | 配对传入，只转换本次扫描清单中的指定公式 |
 | `-FastConversion` | 快速模式，通过 Word 转换，跳过转换前内容及语法核验、逐式复查、保存重开及资产核验。默认关闭 |
-| `-UltraConversion` | 极速模式，直接转换正文 LaTeX 和 OMML，不启动 Word，须指定 `-FontSize`。默认关闭 |
+| `-UltraConversion` | 极速直接处理正文普通段落，DOCX 全程不启动 Word。正向须指定字号，反向可选行外定界符及保留右编号。默认关闭 |
 | `-TaskDirectory` | 可选全新任务目录；默认创建本机用户数据下的独立目录 |
 | `-TimeoutSeconds` | 无进展超时，5–3600 秒，默认 120；不是整份任务总时限 |
 
-编号格式支持 `#C1`、`#S1`、`#E1`，末尾可为 `a/A/i/I`，并且仅含一个 `#E`。章、节、起始值作用于目标序列；已有编号保留其原生显示格式。反向不支持字号、右编号和段落行距设置。
+编号格式支持 `#C1`、`#S1`、`#E1`，末尾可为 `a/A/i/I`，并且仅含一个 `#E`。章、节、起始值作用于正向转换的目标序列。反向导出默认清除公式右编号和章节符。使用 `-KeepRightNumbers`（worker 参数 `--keep-right-numbers`）可保留已有编号和引用域。
 
 额外位置仅转换公式。OMML 默认参与正向转换。用户要求保留 Word 原生公式时，在标准或快速模式传入 `-SkipOmml`，同时作用于正文及启用的额外位置，不计为拒绝或未完成。反向始终保留 OMML。该选项要求 EXE 能力含 `OptionalOmmlConversion: true`，底层参数为 `--skip-omml`，报告 `ConvertOmml` 表示本次有效的正向 OMML 设置。表格或文本框开关需要其父区域也启用。保护、修订和普通域等仍构成边界。LaTeX 文本以 ASCII 为基础，支持顶饰适配的程序可先将 `Ŷ`、`Ŷ` 等写法转换为命令，其余未适配字符保留原文。标准和快速的 OMML 导入使用 Office 原生转换资源。是否成功以本次报告为准。
 
@@ -61,19 +61,22 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 
 ## 极速模式
 
-只在用户明确要求极速时传入 `-UltraConversion`。极速适合批量转换正文普通段落中的公式。它直接读写 DOCX 并调用 MathType 生成可编辑对象，运行时不启动 Word。仍需按本 Skill 的安装要求准备 Word 和 MathType，OMML 转换会用到 Office 的转换资源。
+只在用户明确要求极速时传入 `-UltraConversion`。极速适合批量转换正文普通段落中的公式。它直接读写 DOCX 并调用 MathType 生成对象或导出 LaTeX，处理 DOCX 时不启动 Word。仍需按本 Skill 的安装要求准备 Word 和 MathType，OMML 转换会用到 Office 的转换资源。
 
-- **转换范围**固定为 `ToMathType` 和 `all`，同时转换行内、行外的 LaTeX 和 OMML。识别 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，支持同一普通段落内多式混排及跨连续文本片段的 LaTeX。域、内容控件和段落边界会分隔 LaTeX 扫描。表格、文本框、页眉页脚、脚注尾注及已有 MathType 保留在文档中。
-- **字号和行距**须显式传入 `-FontSize`，同一字号作用于所有新公式。行距使用默认 `follow`。
-- **右编号**使用 `-RightNumbers`，为独立行外式从（1）开始顺序编号。启用编号时，包含待编号行外式的文档须单节、单栏、有页宽和页边距，且没有既有 MathType 原生编号。普通段落只有一式和形如 `(27)`、`（27）`、`(3-2)` 的手打尾号时，转换成功后清理尾号及多余空白，即使未启用右编号。单式生成失败时保留原式和尾号。
-- **参数组合**使用默认编号格式及起始值。反向、仅行内或仅行外、`-FastConversion`、`-SkipOmml`、额外位置、调整行距和自定义编号均需另选模式。文档的编号条件不符合时，可在用户接受的情况下省略 `-RightNumbers`。需要自定义编号或更新引用时使用标准或快速模式。
+- **正向范围**固定为 `all`，同时转换行内、行外的 LaTeX 和 OMML。识别 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，支持同一普通段落内多式混排及跨连续文本片段的 LaTeX。域、内容控件和段落边界会分隔 LaTeX 扫描。表格、文本框、页眉页脚、脚注尾注及已有 MathType 保留在文档中。
+- **正向字号和行距**须显式传入 `-FontSize`，同一字号作用于所有新公式。行距使用默认 `follow`。
+- **正向新增右编号**使用 `-RightNumbers`，为独立行外式从（1）开始顺序编号。启用编号时，包含待编号行外式的文档须单节、单栏、有页宽和页边距，且没有既有 MathType 原生编号。普通段落只有一式和形如 `(27)`、`（27）`、`(3-2)` 的手打尾号时，转换成功后清理尾号及多余空白，即使未启用右编号。单式生成失败时保留原式和尾号。
+- **参数组合**使用默认编号格式及起始值。仅行内或仅行外、`-FastConversion`、`-SkipOmml`、额外位置、调整行距和自定义编号均需另选模式。文档的编号条件不符合时，可在用户接受的情况下省略 `-RightNumbers`。需要自定义编号或更新引用时使用标准或快速模式。
 
 ```powershell
+# 极速反向导出，保留原生编号及引用。省略 -KeepRightNumbers 时清理编号。
+& (Join-Path $skillDir 'scripts/convert.ps1') -InputPath $inputDocx -OutputPath $outputDocx -Direction ToLatex -UltraConversion -DisplayDelimiter bracket -KeepRightNumbers
+
 # 极速转换全部正文公式，字号 12 pt，行外按默认格式补号。
 & (Join-Path $skillDir 'scripts/convert.ps1') -InputPath $inputDocx -OutputPath $outputDocx -UltraConversion -FontSize 12 -RightNumbers
 ```
 
-极速能力由 EXE 的 `ConversionModes` 包含 `Ultra` 声明，底层使用 `--worker-convert`、`size=字号` 和 `--ultra`。极速没有逐式复查、版式提醒、保存重开、恢复重试或自动切换模式。任务结果交付后需查看输出。
+极速能力由 EXE 的 `ConversionModes` 包含 `Ultra` 声明，正向使用 `--worker-convert` 和 `size=字号`。反向能力为 `UltraReverse: true`，使用 `--worker-reverse`、`bracket` 或 `dollar` 及 `--ultra`。反向保留 OMML，已有 LaTeX 只统一定界符。极速没有逐式复查、版式提醒、保存重开、恢复重试或自动切换模式。任务结果交付后需查看输出。
 
 ## 任务结果与诊断
 
@@ -83,11 +86,11 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 
 | 字段 | 含义 |
 |---|---|
-| `SkillVersion`、`ApplicationVersion` | 分别为 Skill 0.2.3 与实际包内程序版本 |
+| `SkillVersion`、`ApplicationVersion` | 分别为 Skill 0.2.4 与实际包内程序版本 |
 | `Status`、`ExitCode` | COMPLETE/PARTIAL 配合 0 表示已交付；不能只看退出码 |
 | `ConversionMode` | 完成转换时的 Standard / Fast / Ultra |
 | `VerificationMode` | STANDARD_VERIFIED / FAST_UNVERIFIED / ULTRA_UNVERIFIED。任务未完成为 NOT_COMPLETED |
-| `WordStarted` | 极速为 false。标准或快速的原始报告未提供此字段时为 null |
+| `WordStarted` | 处理 DOCX 时极速为 false，处理 DOC 时为 true。标准或快速的原始报告未提供此字段时为 null |
 | `Targets`、`Succeeded` | 待转换总数与成功数；不逐项返回成功公式 |
 | `FailedPreserved`、`FailedUnverified`、`RejectedPreserved`、`NotAttempted` | 失败已保留、快速或极速失败未经核验、识别拒绝、未完成计数 |
 | `NumbersAdded`、`NumbersUpdated`、`NumberReferencesUpdated`、`ExistingDisplaysFormatted` | 编号、引用与已有行外式排版计数 |
@@ -102,7 +105,7 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 
 只有用户明确接受跳过核验时才使用 `-FastConversion`。它要求 EXE 的能力描述含 `ExperimentalFastConversion: true`，底层参数为 `--experimental-fast`。此时 `COMPLETE/PARTIAL` 只表示已保存输出，不表示内容已核验；`FastConversion` 为 true、`Validation` 为 `SKIPPED_EXPERIMENTAL_FAST`、`WordReopenVerified` 为 false、`PostConversionScans` 为 0，原件字节及资产核验字段为 null。`FailedUnverified` 与逐式 `FAILED_UNVERIFIED` 单列未经核验的失败，不计入 `FailedPreserved`；快速模式的位置坐标也未经保存后核验。默认模式沿用原有核验契约。
 
-极速交付时，`ConversionMode: Ultra`、`VerificationMode: ULTRA_UNVERIFIED`、`Validation: NONE`、`WordStarted: false`、`WordReopenVerified: false`。`FastConversion: false` 表示未选择快速档。用 `ConversionMode` 和 `VerificationMode` 区分三档，不能仅凭 `FastConversion` 为 false 判断已核验。极速的失败式通过 `Issues` 返回短片段及 `BodyBlock`，`PreservedItems` 为空。`BodyBlock` 是正文顶层块从 1 起的编号，计入表格等块，页码保持 null。
+DOCX 极速交付时，`ConversionMode: Ultra`、`VerificationMode: ULTRA_UNVERIFIED`、`Validation: NONE`、`WordStarted: false`、`WordReopenVerified: false`。`FastConversion: false` 表示未选择快速档。用 `ConversionMode` 和 `VerificationMode` 区分三档，不能仅凭 `FastConversion` 为 false 判断已核验。极速的失败式通过 `Issues` 返回短片段及 `BodyBlock`，`PreservedItems` 为空。`BodyBlock` 是正文顶层块从 1 起的编号，计入表格等块，页码保持 null。
 
 完整 `result.json`、`worker.log`、`worker.errors` 保留在本机任务目录，可能含私人路径与公式源码，不应默认回显或随 Skill 上传。`FinalStart/FinalEnd` 是最终 DOCX 的 Word 主故事范围坐标，不能作为普通字符串下标；文档再次编辑后需重扫。实验项当前报告所在区域及结果，不承诺区域内精确坐标。
 

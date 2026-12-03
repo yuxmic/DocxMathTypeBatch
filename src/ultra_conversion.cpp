@@ -2,8 +2,13 @@
 #include "ultra_conversion.h"
 #include "equation_styles.h"
 #include "equation_import.h"
+#include "instant_options.h"
+#include "numbering_rules.h"
 #include "omml_adapter.h"
 #include "omml_tex.h"
+#include <set>
+#include <sstream>
+#include <array>
 
 namespace {
 constexpr const wchar_t* namespaces=L"xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main' xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math' xmlns:v='urn:schemas-microsoft-com:vml' xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'";
@@ -34,21 +39,78 @@ void layout(IXMLDOMDocument2* document,IXMLDOMNode* p,const std::wstring& alignm
     if(width)appendXml(document,props.Get(),L"<w:tabs><w:tab w:val='center' w:pos='"+std::to_wstring(width/2)+L"'/><w:tab w:val='right' w:pos='"+std::to_wstring(width)+L"'/></w:tabs>");
     appendXml(document,props.Get(),L"<w:jc w:val='"+(width?std::wstring(L"left"):alignment)+L"'/>");
 }
-void number(IXMLDOMDocument2* document,IXMLDOMNode* p,size_t value){
-    appendXml(document,p,L"<w:r><w:fldChar w:fldCharType='begin'/></w:r>"
+std::wstring fieldXmlText(const std::wstring& value){
+    std::wstring text;
+    for(wchar_t ch:value){
+        if(ch==L'&')text+=L"&amp;";else if(ch==L'<')text+=L"&lt;";else if(ch==L'>')text+=L"&gt;";else if(ch==L'\'')text+=L"&apos;";else text+=ch;
+    }
+    return text;
+}
+void number(IXMLDOMDocument2* document,IXMLDOMNode* p,size_t value,const EquationNumbering& settings={},std::vector<std::pair<wchar_t,wchar_t>>* components=nullptr){
+    // 极速转换与编号重构生成相同的原生外域，显示内容由嵌套的章、节、公式序列组成。
+    std::wstring xml=L"<w:r><w:fldChar w:fldCharType='begin'/></w:r>"
         L"<w:r><w:instrText xml:space='preserve'> MACROBUTTON MTPlaceRef \\* MERGEFORMAT </w:instrText></w:r>"
         L"<w:r><w:fldChar w:fldCharType='begin'/></w:r>"
         L"<w:r><w:instrText xml:space='preserve'> SEQ MTEqn \\h \\* MERGEFORMAT </w:instrText></w:r>"
-        L"<w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:instrText>(</w:instrText></w:r>"
-        L"<w:fldSimple w:instr=' SEQ MTEqn \\c \\* Arabic \\* MERGEFORMAT '><w:r><w:instrText>"+std::to_wstring(value)+L"</w:instrText></w:r></w:fldSimple>"
-        L"<w:r><w:instrText>)</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>");
+        L"<w:r><w:fldChar w:fldCharType='end'/></w:r>";
+    std::wstring literal;
+    auto flush=[&]{if(!literal.empty()){xml+=L"<w:r><w:instrText xml:space='preserve'>"+fieldXmlText(literal)+L"</w:instrText></w:r>";literal.clear();}};
+    for(size_t i=0;i<settings.format.size();++i){
+        const auto& format=settings.format;
+        if(format[i]!=L'#'||i+2>=format.size()||std::wstring_view(L"CSE").find(format[i+1])==std::wstring_view::npos){literal+=format[i];continue;}
+        flush();
+        const auto component=format[i+1],style=format[i+2];i+=2;
+        if(components)components->emplace_back(component,style);
+        const auto counter=component==L'C'?L"MTChap":component==L'S'?L"MTSec":L"MTEqn";
+        const long current=component==L'C'?settings.chapter:component==L'S'?settings.section:static_cast<long>(value);
+        xml+=L"<w:fldSimple w:instr=' SEQ "+std::wstring(counter)+L" \\c \\* "+numberSwitch(style)+L" \\* MERGEFORMAT '><w:r><w:instrText>"+
+             numberText(current,style)+L"</w:instrText></w:r></w:fldSimple>";
+    }
+    flush();appendXml(document,p,xml+L"<w:r><w:fldChar w:fldCharType='end'/></w:r>");
 }
-void numberProperties(IOpcFactory* factory,IOpcPackage* package,IOpcPartSet* parts,const std::wstring& key){auto part=findPart(factory,parts,L"/docProps/custom.xml");const bool existed=part!=nullptr;auto properties=part?partXml(part.Get()):xmlDocument(L"<Properties xmlns='http://schemas.openxmlformats.org/officeDocument/2006/custom-properties' xmlns:vt='http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'/>");auto root=select(properties.Get(),L"/*");long pid=1;for(auto& child:nodes(root.Get(),L"*"))pid=std::max(pid,std::stol(attribute(child.Get(),L"pid")));
-    for(const auto& entry:{std::make_pair(L"MTEquationNumber2",L"(#E1)"),std::make_pair(L"MTCustomEquationNumber",L"0"),std::make_pair(L"MTEquationSection",L"1")}){auto old=select(root.Get(),(L"*[@name='"+std::wstring(entry.first)+L"']").c_str());if(old)check(root->removeChild(old.Get(),nullptr),"Replace MathType property");appendXml(properties.Get(),root.Get(),L"<property xmlns='http://schemas.openxmlformats.org/officeDocument/2006/custom-properties' xmlns:vt='http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes' fmtid='{D5CDD505-2E9C-101B-9397-08002B2CF9AE}' pid='"+std::to_wstring(++pid)+L"' name='"+entry.first+L"'><vt:lpwstr>"+entry.second+L"</vt:lpwstr></property>");}
+void numberProperties(IOpcFactory* factory,IOpcPackage* package,IOpcPartSet* parts,const std::wstring& key,const EquationNumbering& settings={}){auto part=findPart(factory,parts,L"/docProps/custom.xml");const bool existed=part!=nullptr;auto properties=part?partXml(part.Get()):xmlDocument(L"<Properties xmlns='http://schemas.openxmlformats.org/officeDocument/2006/custom-properties' xmlns:vt='http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'/>");auto root=select(properties.Get(),L"/*");long pid=1;for(auto& child:nodes(root.Get(),L"*"))pid=std::max(pid,std::stol(attribute(child.Get(),L"pid")));
+    for(const auto& entry:{std::make_pair(L"MTEquationNumber2",settings.format.c_str()),std::make_pair(L"MTCustomEquationNumber",settings.custom?L"1":L"0"),std::make_pair(L"MTEquationSection",L"1")}){auto old=select(root.Get(),(L"*[@name='"+std::wstring(entry.first)+L"']").c_str());if(old)check(root->removeChild(old.Get(),nullptr),"Replace MathType property");appendXml(properties.Get(),root.Get(),L"<property xmlns='http://schemas.openxmlformats.org/officeDocument/2006/custom-properties' xmlns:vt='http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes' fmtid='{D5CDD505-2E9C-101B-9397-08002B2CF9AE}' pid='"+std::to_wstring(++pid)+L"' name='"+entry.first+L"'><vt:lpwstr>"+fieldXmlText(entry.second)+L"</vt:lpwstr></property>");}
     if(!existed){part=createPart(factory,parts,L"/docProps/custom.xml",L"application/vnd.openxmlformats-officedocument.custom-properties+xml");ComPtr<IOpcRelationshipSet> relations;check(package->GetRelationshipSet(&relations),"Package root relationships");relationship(factory,relations.Get(),key+L"_custom",L"custom-properties",L"/docProps/custom.xml");}writeXml(part.Get(),properties.Get());
+}
+void writePrivatePackage(IOpcFactory* factory,ComPtr<IOpcPackage>& package,ComPtr<IStream>& input,const std::wstring& candidate){
+    ComPtr<IStream> output;check(CreateStreamOnHGlobal(nullptr,TRUE,&output),"Allocate edited document package");
+    check(factory->WritePackageToStream(package.Get(),OPC_WRITE_DEFAULT,output.Get()),"Serialize edited document package");
+    // 数据完全序列化并释放输入后才覆盖私有副本，原件和上一次结果均不参与写入。
+    package.Reset();input.Reset();LARGE_INTEGER zero{};check(output->Seek(zero,STREAM_SEEK_SET,nullptr),"Rewind edited package");
+    ComPtr<IStream> destination;check(factory->CreateStreamOnFile(candidate.c_str(),OPC_STREAM_IO_WRITE,nullptr,0,&destination),"Write private edited package");
+    ULARGE_INTEGER all{};all.QuadPart=~0ULL;check(output->CopyTo(destination.Get(),all,nullptr,nullptr),"Complete edited package write");
+}
+void requireEditablePackage(IOpcFactory* factory,IOpcPartSet* parts){
+    auto settingsPart=findPart(factory,parts,L"/word/settings.xml");
+    if(settingsPart){
+        auto settings=partXml(settingsPart.Get());
+        require(!select(settings.Get(),L"//w:documentProtection"),"Protected document cannot be converted");
+        require(!select(settings.Get(),L"//w:trackRevisions[not(@w:val='0' or @w:val='false' or @w:val='off')]"),"Disable revision tracking in source before batch conversion");
+    }
+}
+#include "instant_package.h"
+void erasePackageNumbers(IOpcPartSet* parts,std::vector<InstantStory>& stories,InstantResult& result,bool forExport){
+    instantIndex(stories.front());
+    // 脚注、尾注、页眉页脚等也可能保存对正文编号的引用，从文档部件类型查找。
+    ComPtr<IOpcPartEnumerator> all;check(parts->GetEnumerator(&all),"Enumerate immediate processing package parts");
+    for(;;){
+        BOOL more{};check(all->MoveNext(&more),"Next document part");if(!more)break;
+        ComPtr<IOpcPart> part;check(all->GetCurrent(&part),"Open document part");
+        LPWSTR raw{};check(part->GetContentType(&raw),"Read document part type");
+        const std::wstring type(raw);CoTaskMemFree(raw);
+        if(type==L"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"||
+           type==L"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"||
+           type==L"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"||
+           type==L"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"||
+           type==L"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"){
+            stories.push_back({part,partXml(part.Get())});instantIndex(stories.back());
+        }
+    }
+    instantEraseNumbers(stories,result,forExport);
 }
 std::wstring stylesheetPath(){std::wstring path(32768,L'\0');DWORD length=static_cast<DWORD>(path.size()*sizeof(wchar_t));require(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration",L"InstallationPath",RRF_RT_REG_SZ,nullptr,path.data(),&length)==ERROR_SUCCESS,"OFFICE_OMML_TRANSFORM_MISSING");path.resize(wcslen(path.c_str()));return path+L"\\root\\Office16\\OMML2MML.XSL";}
 void checkCancelled(const UltraOptions& options){taskPulse();require(!taskCancelled()&&(options.stopFile.empty()||GetFileAttributesW(options.stopFile.c_str())==INVALID_FILE_ATTRIBUTES),"TASK_CANCELLED");}
+#include "ultra_reverse.h"
 }
 
 UltraResult convertUltra(MathTypeApi& api,const std::wstring& candidate,const UltraOptions& options,ConversionTimings& timings){
@@ -57,10 +119,19 @@ UltraResult convertUltra(MathTypeApi& api,const std::wstring& candidate,const Ul
     std::puts("UI_PHASE PACKAGE_READ");{
         ScopedConversionTiming timing(timings,ConversionMetric::PackageRead);check(CoCreateInstance(__uuidof(OpcFactory),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)),"Ultra package factory");check(factory->CreateStreamOnFile(candidate.c_str(),OPC_STREAM_IO_READ,nullptr,0,&input),"Read private ultra package");check(factory->ReadPackageFromStream(input.Get(),OPC_CACHE_ON_ACCESS,&package),"Load private ultra package");check(package->GetPartSet(&parts),"Ultra package parts");
         main=findPart(factory.Get(),parts.Get(),L"/word/document.xml");require(main!=nullptr,"Ultra main document exists");document=partXml(main.Get());
-        auto settingsPart=findPart(factory.Get(),parts.Get(),L"/word/settings.xml");if(settingsPart){auto settings=partXml(settingsPart.Get());require(!select(settings.Get(),L"//w:documentProtection"),"Protected document cannot be converted");require(!select(settings.Get(),L"//w:trackRevisions[not(@w:val='0' or @w:val='false' or @w:val='off')]"),"Disable revision tracking in source before batch conversion");}
-        selected=candidates(document.Get(),result,options.progress);result.targets=selected.size();
-        for(const auto& item:selected)if(item.tex)++result.texTargets;else ++result.ommlTargets;
-        if(options.numbers&&std::any_of(selected.begin(),selected.end(),[](const Candidate& item){return item.display;}))width=numberWidth(document.Get());
+        requireEditablePackage(factory.Get(),parts.Get());
+        if(!options.reverse){
+            selected=candidates(document.Get(),result);result.targets=selected.size();
+            for(const auto& item:selected)if(item.tex)++result.texTargets;else ++result.ommlTargets;
+            if(options.numbers&&std::any_of(selected.begin(),selected.end(),[](const Candidate& item){return item.display;}))width=numberWidth(document.Get());
+        }
+    }
+    if(options.reverse){
+        if(exportUltraBody(api,package.Get(),parts.Get(),main.Get(),document.Get(),options,result)){
+            checkCancelled(options);std::puts("UI_PHASE PACKAGE_WRITE");ScopedConversionTiming timing(timings,ConversionMetric::PackageWrite);
+            writeXml(main.Get(),document.Get());main.Reset();parts.Reset();writePrivatePackage(factory.Get(),package,input,candidate);
+        }
+        return result;
     }
     if(options.progress)std::printf("UI_SCAN_COUNTS 0 %zu %zu 0\n",result.targets,static_cast<size_t>(std::count_if(selected.begin(),selected.end(),[](const Candidate& item){return !item.display;})));
     checkCancelled(options);if(selected.empty())return result;
@@ -133,10 +204,77 @@ UltraResult convertUltra(MathTypeApi& api,const std::wstring& candidate,const Ul
                 auto group=ultraClone(numberTemplate.Get());auto value=select(group.Get(),L"w:fldSimple/w:r/w:instrText");const auto text=std::to_wstring(++result.numbersAdded);check(value->put_text(Value(text.c_str()).v.bstrVal),"Set cached ultra number");for(auto& child:nodes(group.Get(),L"*"))append(paragraph.Get(),child.Get());}
         }
         if(result.numbersAdded)numberProperties(factory.Get(),package.Get(),parts.Get(),key);
-        writeXml(main.Get(),document.Get());ComPtr<IStream> output;check(CreateStreamOnHGlobal(nullptr,TRUE,&output),"Ultra package output buffer");check(factory->WritePackageToStream(package.Get(),OPC_WRITE_DEFAULT,output.Get()),"Serialize ultra package");
-        // 释放所有引用后才覆盖同一个私有副本，原件从不参与写入。
-        relations.Reset();main.Reset();parts.Reset();package.Reset();input.Reset();LARGE_INTEGER zero{};check(output->Seek(zero,STREAM_SEEK_SET,nullptr),"Rewind ultra package");ComPtr<IStream> destination;check(factory->CreateStreamOnFile(candidate.c_str(),OPC_STREAM_IO_WRITE,nullptr,0,&destination),"Write private ultra package");ULARGE_INTEGER all{};all.QuadPart=~0ULL;check(output->CopyTo(destination.Get(),all,nullptr,nullptr),"Complete ultra package write");
+        writeXml(main.Get(),document.Get());relations.Reset();main.Reset();parts.Reset();
+        writePrivatePackage(factory.Get(),package,input,candidate);
     }if(taskShared)InterlockedExchange(&taskShared->mathReady,0);std::puts("UI_PHASE TERMINATING_MATHTYPE");require(api.term()==0,"Terminate ultra MathType API");api.initialized=false;return result;
+}
+static bool processNumberPackage(const std::wstring& candidate,const InstantOptions& options,InstantResult& result,
+                                 std::unique_ptr<ConversionCheckpoint>* exportCopy){
+    if(options.action!=InstantAction::RemoveNumbers&&options.action!=InstantAction::AddRightNumbers&&options.action!=InstantAction::RebuildNumbers)return false;
+    check(OleInitialize(nullptr),"Initialize instant DOCX processing");struct Apartment{~Apartment(){OleUninitialize();}} apartment;
+    ComPtr<IOpcFactory> factory;ComPtr<IStream> input;ComPtr<IOpcPackage> package;ComPtr<IOpcPartSet> parts;
+    check(CoCreateInstance(__uuidof(OpcFactory),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)),"Create immediate processing package factory");
+    check(factory->CreateStreamOnFile(candidate.c_str(),OPC_STREAM_IO_READ,nullptr,0,&input),"Read private immediate processing package");
+    check(factory->ReadPackageFromStream(input.Get(),OPC_CACHE_ON_ACCESS,&package),"Load immediate processing package");
+    check(package->GetPartSet(&parts),"Immediate processing package parts");requireEditablePackage(factory.Get(),parts.Get());
+    std::vector<InstantStory> stories;
+    auto main=findPart(factory.Get(),parts.Get(),L"/word/document.xml");require(main!=nullptr,"Immediate processing main document exists");
+    stories.push_back({main,partXml(main.Get())});main.Reset();
+    if(options.action==InstantAction::RebuildNumbers){
+        std::puts("UI_PHASE REBUILD_NUMBERS");
+        auto* document=stories.front().document.Get();
+        ComPtr<IOpcPart> stylesPart;
+        ComPtr<IXMLDOMDocument2> styles;
+        auto loadStyles=[&]{
+            stylesPart=findPart(factory.Get(),parts.Get(),L"/word/styles.xml");
+            if(stylesPart)styles=partXml(stylesPart.Get());
+        };
+        if(options.recognizeHeadings){
+            loadStyles();auto listsPart=findPart(factory.Get(),parts.Get(),L"/word/numbering.xml");
+            auto lists=listsPart?partXml(listsPart.Get()):ComPtr<IXMLDOMDocument2>();
+            rebuildHeadingBreaks(document,styles.Get(),lists.Get(),options.numbering,result);
+        }
+        const bool hasBreaks=rebuildRightNumbers(document,result,options.numbering);
+        if(hasBreaks){
+            if(!options.recognizeHeadings)loadStyles();
+            if(styles){
+                auto sectionStyle=select(styles.Get(),L"/w:styles/w:style[@w:type='character' and (w:name/@w:val='MTEquationSection' or @w:styleId='MTEquationSection')]");
+                if(!sectionStyle){
+                    sectionStyle=importXml(styles.Get(),L"<w:style w:type='character' w:customStyle='1' w:styleId='MTEquationSection'><w:name w:val='MTEquationSection'/><w:rPr><w:color w:val='FF0000'/></w:rPr></w:style>");
+                    append(select(styles.Get(),L"/w:styles").Get(),sectionStyle.Get());
+                }
+                if(ensureHidden(styles.Get(),sectionStyle.Get(),true)){
+                    writeXml(stylesPart.Get(),styles.Get());result.hiddenChanged=true;
+                }
+            }
+        }
+        if(options.numbering.custom||options.numbering.format!=L"(#E1)")result.formatted=result.changed;
+        stories.front().changed=result.changed||result.chapterBreaks||result.removedBreaks||result.hiddenChanged;
+    }else if(options.action==InstantAction::AddRightNumbers){
+        instantIndex(stories.front());
+        auto stylePart=findPart(factory.Get(),parts.Get(),L"/word/styles.xml");
+        auto styles=stylePart?partXml(stylePart.Get()):ComPtr<IXMLDOMDocument2>();
+        if(!instantAddNumbers(stories.front(),options.numbering,result,styles.Get()))return false;
+    }else{
+        erasePackageNumbers(parts.Get(),stories,result,exportCopy!=nullptr);
+    }
+    checkCancelled({});
+    if(result.changed||result.chapterBreaks||result.removedBreaks||result.hiddenChanged){
+        if(options.action!=InstantAction::RemoveNumbers&&(result.changed||result.chapterBreaks||result.removedBreaks))numberProperties(factory.Get(),package.Get(),parts.Get(),L"instant"+std::to_wstring(GetTickCount64()),options.numbering);
+        for(const auto& story:stories)if(story.changed)writeXml(story.part.Get(),story.document.Get());
+        stories.clear();parts.Reset();
+        if(exportCopy)*exportCopy=std::make_unique<ConversionCheckpoint>(candidate,L".unnumbered.docx");
+        writePrivatePackage(factory.Get(),package,input,exportCopy?(*exportCopy)->path:candidate);
+    }
+    return true;
+}
+bool processInstantPackage(const std::wstring& candidate,const InstantOptions& options,InstantResult& result){
+    return processNumberPackage(candidate,options,result,nullptr);
+}
+std::unique_ptr<ConversionCheckpoint> unnumberedExportCopy(const std::wstring& candidate){
+    std::unique_ptr<ConversionCheckpoint> copy;InstantResult result;
+    processNumberPackage(candidate,{InstantAction::RemoveNumbers},result,&copy);
+    return copy;
 }
 void ultraXmlSelfTest(){
     auto document=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p><w:pPr><w:jc w:val='left'/></w:pPr><m:oMathPara><m:oMathParaPr><m:jc m:val='center'/></m:oMathParaPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p><w:sectPr><w:pgSz w:w='10000'/><w:pgMar w:left='1000' w:right='1000'/></w:sectPr></w:body></w:document>");
@@ -148,5 +286,23 @@ void ultraXmlSelfTest(){
     const auto before=nodes(chosen[0].paragraph.Get(),L"*").size();number(document.Get(),chosen[0].paragraph.Get(),7);
     require(nodes(chosen[0].paragraph.Get(),L"*").size()==before+9&&nodeText(select(chosen[0].paragraph.Get(),L"w:fldSimple/w:r/w:instrText").Get())==L"7","Append complete equation number once");
     ultraSourceSelfTest();
+    instantXmlSelfTest();
+    // 同段的简式 EMBED 可展开，普通域里的对象须保留。跨格式定界符只改两端。
+    const std::wstring ole=L"<w:object><o:OLEObject ProgID='Equation.DSMT4' Type='Embed' r:id='rId1'/></w:object>";
+    auto reverseDoc=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p>"
+        L"<w:r><w:t>\\</w:t><w:t>(</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>x</w:t></w:r><w:r><w:t>\\) B </w:t></w:r>"
+        L"<w:fldSimple w:instr='EMBED Equation.DSMT4'><w:r>"+ole+L"</w:r></w:fldSimple>"
+        L"<w:r><w:fldChar w:fldCharType='begin'/><w:instrText>IF condition</w:instrText><w:fldChar w:fldCharType='separate'/>"+ole+
+        L"<w:fldChar w:fldCharType='end'/></w:r></w:p></w:body></w:document>");
+    check(reverseDoc->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Reverse test namespaces");
+    auto objects=reverseObjects(reverseDoc.Get());auto existing=candidates(reverseDoc.Get(),scan,L"/w:document/w:body/*",true);
+    require(objects.size()==2&&objects[0].safe&&!objects[0].unresolvedField&&objects[1].unresolvedField&&existing.size()==1,"Select simple EMBED and preserve ordinary field");
+    normalizeReverseDelimiters(existing.front(),false);replaceReverseObject(importXml(reverseDoc.Get(),L"<w:t/>").Get(),objects.front(),L"$y$");
+    require(nodes(reverseDoc.Get(),L"//o:OLEObject").size()==1&&!select(reverseDoc.Get(),L"//w:fldSimple")&&select(reverseDoc.Get(),L"//w:r[w:t='x']/w:rPr/w:i"),"Keep field result and mixed TeX formatting");
+    std::wstring visible;for(const auto& t:nodes(reverseDoc.Get(),L"//w:t"))visible+=nodeText(t.Get());
+    require(visible==L"$x$ B $y$","Replace only the selected object and delimiters");
+    appendXml(reverseDoc.Get(),select(reverseDoc.Get(),L"//w:body").Get(),L"<w:p><w:fldSimple w:instr='EMBED Equation.DSMT4'><w:r>"+ole+L"</w:r></w:fldSimple><w:r><w:t>   (27)</w:t></w:r></w:p>");
+    InstantStory story{{},reverseDoc};InstantResult removed;instantManuals(story,removed,true);
+    require(removed.changed==1&&!select(reverseDoc.Get(),L"//w:t[contains(.,'(27)')]")&&select(reverseDoc.Get(),L"//w:fldSimple/w:r/w:object"),"Clear manual number following simple EMBED before export");
     std::puts("ULTRA_XML_SELF_TEST_PASSED");
 }

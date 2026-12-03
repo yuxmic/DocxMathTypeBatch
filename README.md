@@ -1,15 +1,15 @@
 # DocxMathTypeBatch · MathType 批量转换器
 
 [![中文图形界面](https://img.shields.io/badge/GUI-中文界面-2563eb)](#三步开始)
-[![正式版本 v0.1.6](https://img.shields.io/badge/release-v0.1.6-2563eb)](https://github.com/yuxmic/DocxMathTypeBatch/releases/latest)
+[![正式版本 v0.1.7](https://img.shields.io/badge/release-v0.1.7-2563eb)](https://github.com/yuxmic/DocxMathTypeBatch/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)](#运行环境与支持范围)
 [![MIT License](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 
 **中文图形界面（GUI），解压即用。将 Word 文档中的 LaTeX 和word原生公式批量转成可双击编辑的 MathType。**
 
-整理论文、毕业设计或技术报告时，拖入 DOCX，点击“开始转换”即可。默认设置轻松上手，也能按需调整字号、行距和公式编号，或交给 AI Agent Skill 自动处理。
+整理论文、毕业设计或技术报告时，拖入 DOC 或 DOCX，点击“开始转换”即可。默认设置轻松上手，也能按需调整字号、行距和公式编号，或交给 AI Agent Skill 自动处理。
 
-**[立即下载 Windows 中文界面版（ZIP）](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.6/DocxMathTypeBatch-v0.1.6-win-x64.zip)** · [下载 AI Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.6/docx-latex-to-mathtype-skill-v0.2.3.zip) · [使用说明](docs/使用说明.md)
+**[立即下载 Windows 中文界面版（ZIP）](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.7/DocxMathTypeBatch-v0.1.7-win-x64.zip)** · [下载 AI Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.7/docx-latex-to-mathtype-skill-v0.2.4.zip) · [使用说明](docs/使用说明.md)
 
 运行前需安装 **64 位桌面 Word 和完整 MathType**，使用 Windows 10 / 11 x64。本工具免费开源，提供现成 EXE，无需编程或配置开发环境。
 
@@ -21,7 +21,7 @@
 | --------------- | --------------------------------------------------------- |
 | **小白也能上手**      | 中文 UI，拖入文档即可按默认设置转换，日志提供中文原因和处理建议                         |
 | **开箱即用**        | windows系统双击本 EXE，运行只需word、mathtype环境                      |
-| **批量省时**        | 多文档队列、添加文件夹，一次处理多份 DOCX。两种千式样本的三档对照见[实测速度](#实测速度) |
+| **批量省时**        | 多文档队列、添加文件夹，一次处理多份 Word 文档。两种千式样本的三档对照见[实测速度](#实测速度) |
 | **选项丰富**        | 转换范围、Word 原生公式开关、行内/行外字号、行距、章/节/起始序号和右编号格式均可设置            |
 | **支持 AI Skill** | 提供内含转换器的完整 Skill，可让本机 Agent 批量转换或选中指定正文公式                |
 | **结果方便继续用**     | 生成可编辑 MathType 对象，另存新文档保留原件，支持基本的 MathType → LaTeX 反向导出   |
@@ -48,11 +48,11 @@
 
 ## 三步开始
 
-1. **下载并打开**。解压上方 ZIP，双击 `DocxMathTypeBatch.exe`，进入中文界面。也可[单独下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.6/DocxMathTypeBatch.exe)。
-2. **拖入 Word 文档**。先保存并关闭文档，再拖入一个或多个 `.docx`，也可点击“添加文件夹”。
+1. **下载并打开**。解压上方 ZIP，双击 `DocxMathTypeBatch.exe`，进入中文界面。也可[单独下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.7/DocxMathTypeBatch.exe)。
+2. **拖入 Word 文档**。先保存并关闭文档，再拖入一个或多个 .doc 或 .docx，也可点击“添加文件夹”。
 3. **点击“开始转换”**。默认设置即可使用，完成后双击列表中的文档打开结果，新公式可在 Word 中双击编辑。
 
-默认使用标准模式，转换所有正文，字号和行距跟随原文，不加右编号。三级滑块可选标准／快速／极速；极速专注正文行内、行外的 LaTeX 和 OMML，只保留指定字号及简单右编号，输出未经核验，支持范围见[使用说明](docs/使用说明.md)。输出重名时自动添加序号。
+默认使用标准模式，转换所有正文，字号和行距跟随原文，不加右编号。三级滑块可选标准／快速／极速；正向极速按指定字号转换正文 LaTeX 和 OMML，反向极速直接导出正文 MathType，可选行外定界符及保留右编号，输出未经核验，支持范围见[使用说明](docs/使用说明.md)。每个队列条目首次处理另存副本，重名时自动添加序号。条目留在队列里时，转换和“编号处理”继续使用同一份、同格式的结果副本。只处理正文行外 MathType 编号可直接点“编号处理”。编号默认使用章号和公式序号，如 `(1-1)`。“仅重建编号”沿用已有公式章节符。默认的“智能分章并编号”按样式补齐隐藏章节符，更新已有编号并给缺号公式补号。默认样式只插章符，同章内跨小节连续编号。DOCX 直接改包，旧格式 DOC 由 Word 在任务内转换格式并写回。
 
 首次运行可能出现 Windows 未签名程序提示。转换期间请避免同时操作 MathType，以免中断转换服务。详细步骤见[使用说明](docs/使用说明.md)。
 
@@ -102,10 +102,10 @@ LaTeX 文本和 Word 原生公式转换后，可继续在 MathType 中编辑。�
 
 只想处理几条公式时，也可要求 Agent 先扫描，再按指定位置选择。该入口使用标准正向模式，保留未选公式和已有编号。[定点调用示例](skills/docx-latex-to-mathtype/references/cli.md#只转换指定公式)
 
-1. [下载完整 Skill v0.2.3](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.6/docx-latex-to-mathtype-skill-v0.2.3.zip)，将其中的 `docx-latex-to-mathtype` 文件夹放入所用 Agent 的 Skill 目录并重新加载。
+1. [下载完整 Skill v0.2.4](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.7/docx-latex-to-mathtype-skill-v0.2.4.zip)，将其中的 `docx-latex-to-mathtype` 文件夹放入所用 Agent 的 Skill 目录并重新加载。
 2. 向 Agent 提供文档和转换要求。本机需安装 Word、MathType，并支持运行 Windows PowerShell 5.1 或 PowerShell 7 脚本。
 
-完整包内含 v0.1.6 转换器 EXE，支持标准、快速和极速三档，可随整个文件夹移动。日常图形界面使用直接下载 Windows 程序包。安装与调用详情见[Agent 使用说明](docs/使用说明.md#使用-agent-自动调用)和[Skill 调用参数](skills/docx-latex-to-mathtype/references/cli.md)。
+完整包内含 v0.1.7 转换器 EXE，支持标准、快速和极速三档，可随整个文件夹移动。日常图形界面使用直接下载 Windows 程序包。安装与调用详情见[Agent 使用说明](docs/使用说明.md#使用-agent-自动调用)和[Skill 调用参数](skills/docx-latex-to-mathtype/references/cli.md)。
 
 ## 运行环境与支持范围
 
@@ -115,7 +115,7 @@ LaTeX 文本和 Word 原生公式转换后，可继续在 MathType 中编辑。�
 | Word / MathType | 已正确安装并注册的 64 位桌面 Microsoft Word、完整 MathType，包含适配 64 位 Word 的组件 |
 | LaTeX 输入        | 正文中使用 `$...$`、`$$...$$`、`\(...\)` 或 `\[...\]` 的公式              |
 | Word 原生公式       | 默认与 LaTeX 一起转换，可在高级设置关闭                                        |
-| 反向导出            | 支持 MathType → LaTeX，可选择行外定界符，保留 Word 原生公式                      |
+| 反向导出            | MathType → LaTeX，可选择行外定界符。默认清除公式编号，打开“保留右编号”可保留已有编号及引用域。Word 原生公式保留。 |
 
 LaTeX 以 ASCII 公式为基础，支持常见命令与多行结构的兼容适配。公式独占段落时按行外处理，夹在正文中时按行内处理。中文正文保留，适配后仍含不支持字符的公式保留原式。完整写法见[公式书写与兼容性](docs/MathType兼容LaTeX书写规范.md)。
 

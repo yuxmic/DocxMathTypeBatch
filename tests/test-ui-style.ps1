@@ -1,6 +1,6 @@
 #requires -Version 7.0
 # 原生界面外观验收：真实控件状态、最小窗口布局和截图；不启动 Office，不写用户设置。
-param([switch]$SkipBuild,[ValidateSet('All','Fast','Help','Modes')][string]$Case='All',[string]$OutputDirectory)
+param([switch]$SkipBuild,[ValidateSet('All','Fast','Help','Modes','ReverseNumbers')][string]$Case='All',[string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'helpers/common.ps1')
 if(-not $SkipBuild){& (Join-Path $ProjectRoot 'build.ps1') -Target Gui}
@@ -55,7 +55,8 @@ $styleCopy=Join-Path $styleFolder '研究报告.docx';[IO.File]::WriteAllText($s
 $styleProcess=$null
 $styleDpi=[GuiBatchCheck]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $styleEvidence=[ordered]@{Status='FAILED';Case=$Case;Direction='A按钮质感+B布局';Screenshots=@();Checks=[ordered]@{}}
-$fastHelpText='标准：核验与失败恢复。快速：减少读取，跳过核验。极速：转换正文行内和行外的 LaTeX、OMML，使用指定字号；独立行外公式可加从 1 开始的默认右编号。极速不处理额外位置，不核验结果，高级设置不生效。方向键切换档位。'
+$modeTip=@{Label=147;Help=148;Option=146;Key='FastHelpTooltip';Frame='00k-快速帮助悬停提示.png';Text='标准会核验结果并尝试恢复失败公式。快速跳过核验。极速直接处理正文普通段落，正向按指定字号生成 MathType，反向按所选定界符导出 LaTeX，并按开关保留或清除右编号。表格等额外位置可用标准或快速。方向键可切换档位。'}
+$headingTip=@{Label=155;Help=156;Option=153;Key='NumberModeTooltip';Frame='编号处理方式悬停提示.png';Text='仅重建编号沿用已有公式章节符。智能分章并编号按正文标题和编号格式整理章符、节符，更新已有编号并补齐缺号。文档含公式编号交叉引用时，建议选智能分章并编号。'}
 function Save-StyleFrame([string]$Name) {
     $framePath=Join-Path $styleFolder ($Name+'.png')
     if(-not (Save-GuiWindow -PidValue $styleProcess.Id -Path $framePath)){throw ('截图失败：'+$Name)}
@@ -83,33 +84,40 @@ function Save-FastFrame([string]$Name,[switch]$NoRedraw) {
         return $crop.GetPixel([int]($crop.Width/4),[int]($crop.Height/2)).ToArgb()
     }finally{$graphics.Dispose();$crop.Dispose()}
 }
-function Assert-FastHelp {
+function Assert-HelpPosition($Tip=$modeTip) {
     # 问号保留完整可访问名称和 16 DIP 点击区，圈形约 12 DIP，允许轻微光学对齐调整。
-    $help=[StyleCheck]::GetDlgItem($styleWindow,148)
-    if($help -eq [IntPtr]::Zero -or [StyleCheck]::Text($help) -ne $fastHelpText -or
-       ([StyleCheck]::GetWindowLongPtr($help,-16).ToInt64() -band 0x1000000F) -ne 0x1000000B){throw '快速转换帮助缺失、可访问名称不符或未采用可见自绘按钮。'}
+    $help=[StyleCheck]::GetDlgItem($styleWindow,$Tip.Help)
+    if($help -eq [IntPtr]::Zero -or [StyleCheck]::Text($help) -ne $Tip.Text -or
+       ([StyleCheck]::GetWindowLongPtr($help,-16).ToInt64() -band 0x1000000F) -ne 0x1000000B){throw '设置问号缺失或可访问名称不符。'}
     $helpBounds=[StyleCheck+Rect]::new();$toggleBounds=[StyleCheck+Rect]::new();$labelBounds=[StyleCheck+Rect]::new();$clientBounds=[StyleCheck+Rect]::new()
     [StyleCheck]::GetWindowRect($help,[ref]$helpBounds)|Out-Null
-    [StyleCheck]::GetWindowRect($styleFast,[ref]$toggleBounds)|Out-Null
-    [StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,147),[ref]$labelBounds)|Out-Null
+    [StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,$Tip.Option),[ref]$toggleBounds)|Out-Null
+    [StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,$Tip.Label),[ref]$labelBounds)|Out-Null
     [StyleCheck]::GetClientRect($styleWindow,[ref]$clientBounds)|Out-Null
     $origin=[StyleCheck+Point]::new();[StyleCheck]::MapWindowPoints($styleWindow,[IntPtr]::Zero,[ref]$origin,1)|Out-Null
     $scale=[StyleCheck]::GetDpiForWindow($styleWindow)/96.0
+    if($Tip.Option -eq $headingTip.Option){
+        $fieldBounds=[StyleCheck+Rect]::new()
+        [void][StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,121),[ref]$fieldBounds)
+        $smartBounds=[StyleCheck+Rect]::new()
+        [void][StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,159),[ref]$smartBounds)
+        if($toggleBounds.Left -ne $fieldBounds.Left -or $toggleBounds.Right -gt $smartBounds.Left -or $smartBounds.Right -gt $fieldBounds.Right){throw '两种编号处理方式应在输入列内并排显示。'}
+    }
     $centerOffset=[Math]::Abs(($helpBounds.Top+$helpBounds.Bottom-$labelBounds.Top-$labelBounds.Bottom)/2.0)
     if([Math]::Abs($labelBounds.Right-$labelBounds.Left-52*$scale) -gt 1 -or [Math]::Abs($helpBounds.Left-$labelBounds.Left-56*$scale) -gt 1 -or
        $centerOffset -gt 2*$scale+1 -or [Math]::Abs($helpBounds.Right-$helpBounds.Left-16*$scale) -gt 1 -or
-       [Math]::Abs($helpBounds.Bottom-$helpBounds.Top-16*$scale) -gt 1){throw '快速转换问号帮助尺寸或位置不符。'}
+       [Math]::Abs($helpBounds.Bottom-$helpBounds.Top-16*$scale) -gt 1){throw '设置问号的尺寸或位置不符。'}
     if($helpBounds.Left -lt $labelBounds.Right -or $helpBounds.Right -gt $toggleBounds.Left -or
-       $helpBounds.Right -gt $origin.X+$clientBounds.Right -or $helpBounds.Bottom -gt $origin.Y+$clientBounds.Bottom){throw '快速转换问号帮助未独立位于标签与滑块之间。'}
+       $helpBounds.Right -gt $origin.X+$clientBounds.Right -or $helpBounds.Bottom -gt $origin.Y+$clientBounds.Bottom){throw '设置问号没有独立位于标签和选项之间。'}
     return $helpBounds
 }
-function Assert-FastHelpTooltip {
+function Assert-HelpTooltip($Tip=$modeTip) {
     # 只移动鼠标到本轮窗口验证真实悬停；无论成败均恢复原鼠标位置。
     $savedCursor=[StyleCheck+Point]::new()
     if(-not [StyleCheck]::GetCursorPos([ref]$savedCursor)){throw '无法保存鼠标位置。'}
     try{
-        $helpBounds=Assert-FastHelp
-        $labelBounds=[StyleCheck+Rect]::new();[StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,147),[ref]$labelBounds)|Out-Null
+        $helpBounds=Assert-HelpPosition $Tip
+        $labelBounds=[StyleCheck+Rect]::new();[StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,$Tip.Label),[ref]$labelBounds)|Out-Null
         $awayX=$labelBounds.Left+2;$awayY=[int](($labelBounds.Top+$labelBounds.Bottom)/2)
         [StyleCheck]::SetCursorPos($awayX,$awayY)|Out-Null
         # 留出一次真实移出消息处理时间，避免紧接的移入被系统合并。
@@ -119,16 +127,16 @@ function Assert-FastHelpTooltip {
         [StyleCheck]::SetCursorPos([int](($helpBounds.Left+$helpBounds.Right)/2),[int](($helpBounds.Top+$helpBounds.Bottom)/2))|Out-Null
         # 指针已真实移入，再通知帮助控件中心，仍由系统悬停计时显示提示。
         $helpPoint=[IntPtr](([int](($helpBounds.Right-$helpBounds.Left)/2)) -bor (([int](($helpBounds.Bottom-$helpBounds.Top)/2)) -shl 16))
-        [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,148),0x200,[IntPtr]::Zero,$helpPoint)|Out-Null
+        [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,$Tip.Help),0x200,[IntPtr]::Zero,$helpPoint)|Out-Null
         $deadline=[DateTime]::UtcNow.AddSeconds(5)
         do{Start-Sleep -Milliseconds 50;$tooltip=[StyleCheck]::Tooltip($styleProcess.Id);if([DateTime]::UtcNow -gt $deadline){throw '真实悬停问号后未显示原生帮助提示。'}}while($tooltip -eq [IntPtr]::Zero)
         $tooltipText=[StyleCheck]::Text($tooltip)
-        if($tooltipText -ne $fastHelpText){throw '原生帮助提示未显示完整风险说明。'}
+        if($tooltipText -ne $Tip.Text){throw '原生悬停提示的内容与设置不符。'}
         # 等待系统提示淡入结束，避免截图只取得接近透明的第一帧。
         Start-Sleep -Milliseconds 200
         [StyleCheck]::DwmFlush()|Out-Null
         $bounds=[StyleCheck+Rect]::new();[StyleCheck]::GetWindowRect($tooltip,[ref]$bounds)|Out-Null
-        $framePath=Join-Path $styleFolder '00k-快速帮助悬停提示.png'
+        $framePath=Join-Path $styleFolder $Tip.Frame
         $bitmap=[Drawing.Bitmap]::new($bounds.Right-$bounds.Left,$bounds.Bottom-$bounds.Top);$graphics=[Drawing.Graphics]::FromImage($bitmap)
         try{$graphics.CopyFromScreen($bounds.Left,$bounds.Top,0,0,$bitmap.Size);$bitmap.Save($framePath,[Drawing.Imaging.ImageFormat]::Png)}
         finally{$graphics.Dispose();$bitmap.Dispose()}
@@ -136,8 +144,44 @@ function Assert-FastHelpTooltip {
         [StyleCheck]::SetCursorPos($awayX,$awayY)|Out-Null
         $deadline=[DateTime]::UtcNow.AddSeconds(5)
         do{Start-Sleep -Milliseconds 50;if([DateTime]::UtcNow -gt $deadline){throw '移开鼠标后帮助提示未自动隐藏。'}}while([StyleCheck]::IsWindowVisible($tooltip))
-        $styleEvidence.FastHelpTooltip=@{Text=$tooltipText;WindowClass='tooltips_class32';VisibleOnHover=$true;HiddenOnLeave=$true;Screenshot=$framePath}
+        $styleEvidence[$Tip.Key]=@{Text=$tooltipText;WindowClass='tooltips_class32';VisibleOnHover=$true;HiddenOnLeave=$true;Screenshot=$framePath}
     }finally{[StyleCheck]::SetCursorPos($savedCursor.X,$savedCursor.Y)|Out-Null}
+}
+function Assert-NumberModes {
+    $basic=[StyleCheck]::GetDlgItem($styleWindow,153)
+    $smart=[StyleCheck]::GetDlgItem($styleWindow,159)
+    if([StyleCheck]::Text($basic) -ne '仅重建编号' -or [StyleCheck]::Text($smart) -ne '智能分章并编号' -or
+        [StyleCheck]::SendMessage($basic,0xf0,0,0).ToInt32() -ne 0 -or [StyleCheck]::SendMessage($smart,0xf0,0,0).ToInt32() -ne 1 -or
+        [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,154)) -ne '编号预览　(1-1)'){throw '编号处理选项或默认预览不符。'}
+    # 点击每种方式后，另一个单选项自动取消。
+    foreach($target in $basic,$smart){
+        $rect=[StyleCheck+Rect]::new()
+        [StyleCheck]::GetWindowRect($target,[ref]$rect)|Out-Null
+        $hit=[StyleCheck]::ClickAtScreen($styleWindow,[int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+        if($hit -ne $target -or [StyleCheck]::SendMessage($basic,0xf0,0,0).ToInt32() -ne [int]($target -eq $basic) -or
+            [StyleCheck]::SendMessage($smart,0xf0,0,0).ToInt32() -ne [int]($target -eq $smart)){throw '编号处理方式未随点击互斥切换。'}
+    }
+}
+function Assert-SuffixVisible([string]$Frame) {
+    # 直接检查后缀首字符“_”实际画出的横线，文字值本身不能证明下半行没有被裁切。
+    $edit=[StyleCheck]::GetDlgItem($styleWindow,121)
+    if([StyleCheck]::Text($edit) -ne '_MathType'){throw '后缀样本应为 _MathType。'}
+    $origin=[StyleCheck+Point]::new();[void][StyleCheck]::MapWindowPoints($edit,[IntPtr]::Zero,[ref]$origin,1)
+    $outer=[StyleCheck+Rect]::new();$client=[StyleCheck+Rect]::new()
+    [void][StyleCheck]::GetWindowRect($styleWindow,[ref]$outer);[void][StyleCheck]::GetClientRect($edit,[ref]$client)
+    $first=([StyleCheck]::SendMessage($edit,0xD6,0,0).ToInt32() -band 0xffff)
+    $next=([StyleCheck]::SendMessage($edit,0xD6,1,0).ToInt32() -band 0xffff)
+    $bitmap=[Drawing.Bitmap]::new($Frame)
+    try{
+        for($y=[int]($client.Bottom/2);$y -lt $client.Bottom;$y++){
+            $ink=0
+            for($x=$first;$x -lt $next;$x++){
+                if($bitmap.GetPixel($origin.X-$outer.Left+$x,$origin.Y-$outer.Top+$y).GetBrightness() -lt 0.65){$ink++}
+            }
+            if($ink -ge [Math]::Max(2,($next-$first)/2)){return}
+        }
+        throw '文件名后缀的下划线被裁切。'
+    }finally{$bitmap.Dispose()}
 }
 function Assert-QueueColumns {
     $queue=[StyleCheck]::GetDlgItem($styleWindow,138)
@@ -166,6 +210,39 @@ try {
         $styleWindow=[GuiBatchCheck]::Find($styleProcess.Id)
         if($styleProcess.HasExited -or [DateTime]::UtcNow -gt $deadline){throw '样式预览启动失败。'}
     }while($styleWindow -eq [IntPtr]::Zero)
+    if($Case -in 'All','ReverseNumbers'){
+        # 方向各自保留开关状态，反向页及其高级设置都不提供编号重建入口。
+        $keep=[StyleCheck]::GetDlgItem($styleWindow,158)
+        $toggled=$false
+        foreach($direction in 102,101,102){
+            [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,$direction),0xF5,0,0)|Out-Null
+            $reverse=$direction -eq 102
+            foreach($id in 149..158){
+                $visible=([StyleCheck]::GetWindowLongPtr([StyleCheck]::GetDlgItem($styleWindow,$id),-16).ToInt64() -band 0x10000000) -ne 0
+                if($visible -ne ($reverse -eq ($id -ge 157))){throw "控件 $id 的转换方向错误。"}
+            }
+            if($reverse -and -not $toggled){
+                if([StyleCheck]::Text($keep) -ne '保留右编号：关闭'){throw '保留右编号应默认关闭。'}
+                [StyleCheck]::SendMessage($keep,0x100,0x20,0)|Out-Null
+                $toggled=$true
+            }
+            if([StyleCheck]::Text($keep) -ne '保留右编号：开启'){throw '反向编号选择未独立保留。'}
+        }
+        Save-StyleFrame '反向导出编号选项'|Out-Null
+        [StyleCheck]::PostMessage($styleWindow,0x111,143,0)|Out-Null
+        $deadline=[DateTime]::UtcNow.AddSeconds(10)
+        do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '反向高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
+        if([StyleCheck]::GetDlgItem($advanced,237) -ne [IntPtr]::Zero -or [StyleCheck]::GetDlgItem($advanced,229) -ne [IntPtr]::Zero -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($advanced,241))){throw '反向高级设置应仅显示可选的导出位置。'}
+        [StyleCheck]::PostMessage($advanced,0x10,0,0)|Out-Null
+        [StyleCheck]::SendMessage($styleWindow,0,0,0)|Out-Null
+        [StyleCheck]::SendMessage($keep,0x100,0x20,0)|Out-Null
+        [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,101),0xF5,0,0)|Out-Null
+        if($Case -eq 'ReverseNumbers'){
+            $styleEvidence.Status='PASSED'
+            Write-Output 'REVERSE_NUMBERS_UI_PASSED'
+            return
+        }
+    }
     # Fast 定向入口只检查首页开关，不执行图标和高级设置等完整样式组。
     if($Case -eq 'All'){
     # 真实窗口大小图标都必须来自内嵌资源，预览保存供目视核验。
@@ -195,19 +272,26 @@ try {
     [StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,116),[ref]$outputBounds)|Out-Null
     [StyleCheck]::GetWindowRect([StyleCheck]::GetDlgItem($styleWindow,147),[ref]$fastLabelBounds)|Out-Null
     if($fastBounds.Top -le $numberBounds.Bottom -or $fastBounds.Bottom -ge $outputBounds.Top -or $fastLabelBounds.Left -ne $outputBounds.Left -or $fastBounds.Left -ne $numberBounds.Left){throw '快速转换未在设置末行按标签及输入控件对齐。'}
-    $fastHelpBounds=Assert-FastHelp
+    $fastHelpBounds=Assert-HelpPosition
     if($Case -eq 'Help'){
         # 问号专项只验证本次改动，不依赖动画中间帧或其他控件的焦点截图。
         [GuiBatchCheck]::ShowWindow($styleWindow,4)|Out-Null
         [StyleCheck]::SetWindowPos($styleWindow,[IntPtr](-1),0,0,0,0,0x13)|Out-Null
-        Assert-FastHelpTooltip
+        Assert-HelpTooltip
+        Assert-HelpTooltip $headingTip
         $outer=[StyleCheck+Rect]::new();$client=[StyleCheck+Rect]::new()
         [StyleCheck]::GetWindowRect($styleWindow,[ref]$outer)|Out-Null;[StyleCheck]::GetClientRect($styleWindow,[ref]$client)|Out-Null
         $scale=[StyleCheck]::GetDpiForWindow($styleWindow)/96.0
         [StyleCheck]::SetWindowPos($styleWindow,[IntPtr]::Zero,0,0,[int](800*$scale+$outer.Right-$outer.Left-$client.Right),$outer.Bottom-$outer.Top,0x16)|Out-Null
-        Assert-FastHelp|Out-Null
-        Save-StyleFrame '00j-最小800宽快速帮助'|Out-Null
-        $styleEvidence.Checks=@{FastHelpAccessibleName=$true;FastHelpPosition=$true;FastHelpTooltipOnHover=$true;FastHelpTooltipHidesOnLeave=$true;MinimumFastHelpVisible=$true;NoOfficeTask=$true}
+        Assert-HelpPosition|Out-Null
+        Assert-HelpPosition $headingTip|Out-Null
+        Assert-SuffixVisible (Save-StyleFrame '00j-最小800宽快速帮助')
+        Assert-NumberModes
+        # 同一个窗口收到缩放通知后，输入框也要按新字体重新计算行高。
+        $dpiNow=[int]($scale*96);$dpiNext=if($dpiNow -eq 144){96}else{144}
+        [StyleCheck]::DpiChange($styleWindow,$dpiNow,$dpiNext)
+        Assert-SuffixVisible (Save-StyleFrame '文件名后缀缩放后')
+        $styleEvidence.Checks=@{FastHelpAccessibleName=$true;FastHelpPosition=$true;FastHelpTooltipOnHover=$true;FastHelpTooltipHidesOnLeave=$true;MinimumFastHelpVisible=$true;NumberModes=$true;SuffixVisible=$true;NoOfficeTask=$true}
         $styleEvidence.Status='PASSED';$styleEvidence.ExecutableSHA256=(Get-FileHash -LiteralPath $styleExe).Hash
         $styleEvidence.SourceSHA256=Get-TestSourceHashes
         Write-Output ('UI_STYLE_PASSED: '+$styleFolder)
@@ -231,7 +315,7 @@ try {
     [StyleCheck]::SendMessage($styleFast,0x101,[IntPtr]0x27,[IntPtr]::Zero)|Out-Null
     if([StyleCheck]::Text($styleFast) -ne '转换模式：极速'){throw '极速模式名称显示错误。'}
     if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2 -or [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,143)) -or [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,111))){throw '右方向键或极速范围约束未生效。'}
-    if([StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '正文 LaTeX 与 OMML' -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,113)) -ne '12' -or [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,111),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '极速模式全部正文范围或默认字号不清楚。'}
+    if([StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '极速转换 · 指定字号' -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,113)) -ne '12' -or [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,111),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '极速模式全部正文范围或默认字号不清楚。'}
     Start-Sleep -Milliseconds 200
     Save-StyleFrame '00e-极速模式'|Out-Null
     [StyleCheck]::SendMessage($styleFast,0x100,[IntPtr]0x25,[IntPtr]::Zero)|Out-Null
@@ -250,14 +334,14 @@ try {
     $hiddenFocusHash=(Get-FileHash -LiteralPath (Join-Path $styleFolder '00i-开关隐藏焦点.png')).Hash
     if($focusHash -eq $hiddenFocusHash){throw '快速开关显示及隐藏键盘焦点的两帧相同。'}
     $styleEvidence.FastFocusFrames=@{VisibleSHA256=$focusHash;HiddenSHA256=$hiddenFocusHash}
-    if($Case -ne 'Modes'){Assert-FastHelpTooltip}
+    if($Case -ne 'Modes'){Assert-HelpTooltip}
     if($Case -in @('Fast','Modes')){
         # 定向入口仅增加一次 800 DIP 客户宽度检查，随后由原 finally 关闭预览并保存证据。
         $outer=[StyleCheck+Rect]::new();$client=[StyleCheck+Rect]::new()
         [StyleCheck]::GetWindowRect($styleWindow,[ref]$outer)|Out-Null;[StyleCheck]::GetClientRect($styleWindow,[ref]$client)|Out-Null
         $scale=[StyleCheck]::GetDpiForWindow($styleWindow)/96.0
         [StyleCheck]::SetWindowPos($styleWindow,[IntPtr]::Zero,0,0,[int](800*$scale+$outer.Right-$outer.Left-$client.Right),$outer.Bottom-$outer.Top,0x16)|Out-Null
-        Assert-FastHelp|Out-Null
+        Assert-HelpPosition|Out-Null
         Save-StyleFrame '00j-最小800宽三档模式'|Out-Null
         if($Case -eq 'Modes'){
             [StyleCheck]::SendMessage($styleFast,0x100,[IntPtr]0x23,[IntPtr]::Zero)|Out-Null
@@ -265,7 +349,7 @@ try {
             Start-Sleep -Milliseconds 200
             Save-StyleFrame '00k-150缩放极速模式'|Out-Null
             [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,102),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-            if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0 -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '极速不支持反向'){throw '反向转换未明确退回标准模式。'}
+            if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2 -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '极速导出' -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,158))){throw '切换到反向时应保留极速档，且保留右编号开关可用。'}
         }
         if(Test-Path -LiteralPath (Join-Path $styleFolder 'gui-worker.log')){throw '预览意外启动转换。'}
         $styleEvidence.Checks=@{ThreeModes=$true;DefaultStandard=$true;UltraScopeVisible=$true;UltraFixedSize=$true;UltraAdvancedDisabled=$true;ArrowKeys=$true;FocusFramesDiffer=$true;MinimumLayout=$true;NoOfficeTask=$true}

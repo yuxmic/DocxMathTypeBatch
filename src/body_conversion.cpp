@@ -736,6 +736,16 @@ public:
         };
         std::vector<ScanItem> skippedBody;std::vector<ProcessingIssue> recoveryIssues;std::wstring experimentalSkip;
         std::vector<SourcePosition> originalPositions;bool positionsCaptured=false;
+        const bool numbersRemoved=!options.unnumberedCopy.empty();
+        std::vector<ScanItem> numberedItems;
+        auto reopenBodyCopy=[&](bool recovering){
+            if(word.document){invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();}
+            const auto& source=numbersRemoved?options.unnumberedCopy:input;
+            require(CopyFileW(source.c_str(),candidate.c_str(),FALSE)!=0,"Restore owned body working copy");
+            if(!numbersRemoved)setDocxLinkUpdates(candidate);
+            if(recovering)taskTestBoundary(L"BODY_COPY_REBUILT");
+            word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{candidate.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
+        };
         experimental.options=experimentalOptions;experimental.enabled=experimentalOptions.enabled();
         if(options.scan.fast)std::puts("UI_VALIDATION_SKIPPED EXPERIMENTAL_FAST");
         for(;;){try{
@@ -783,10 +793,20 @@ public:
                 originalPositions.push_back(item.position);positionProgress.advance();}
             result.experimentalSourceLocations=captureExperimentalSourceLocations(word.document.Get(),input,experimentalOptions,reverse,scanOptions,paginated);
             positionsCaptured=true;
+            if(numbersRemoved){
+                // 编号域也占 Word 字符位置。先记下带编号的原稿坐标，再在清理后的副本上转换。
+                numberedItems=std::move(scan.items);scan={};
+                for(auto& region:result.experimentalSourceLocations)region.numberingRemoved=true;
+                reopenBodyCopy(false);continue;
+            }
         }else{
             // 重建来自同一只读原件；复用首次页码，不再分页或读取当前排版。
+            if(numbersRemoved)require(scan.items.size()==numberedItems.size(),"Removing equation numbers preserves reverse targets");
             for(size_t i=0;i<scan.items.size();++i){auto& item=scan.items[i];
-                if(scan.items.size()==originalPositions.size()&&item.position.sourceStart==originalPositions[i].sourceStart)item.position=originalPositions[i];
+                if(numbersRemoved){
+                    require(item.paragraph==numberedItems[i].paragraph&&item.delimiter==numberedItems[i].delimiter&&item.source==numberedItems[i].source,"Removing equation numbers preserves formula order and content");
+                    item.position=originalPositions[i];
+                }else if(scan.items.size()==originalPositions.size()&&item.position.sourceStart==originalPositions[i].sourceStart)item.position=originalPositions[i];
                 else item.position.location=L"原文页码未知 · 正文";
             }
         }
@@ -1052,7 +1072,7 @@ public:
             std::puts("UI_PHASE EXITING_WORD");
             word.shutdown();if(taskShared)InterlockedExchange(&taskShared->mathReady,0);
             if(api.initialized){std::puts("UI_PHASE TERMINATING_MATHTYPE");require(api.term()==0,"Terminate MathType API");api.initialized=false;}
-            if(taskShared)InterlockedExchange(&taskShared->wordQuitComplete,1);
+            if(taskShared&&!options.legacyOutput)InterlockedExchange(&taskShared->wordQuitComplete,1);
         }
         break;
         }catch(const BodyRangeError& error){
@@ -1061,13 +1081,11 @@ public:
             skippedBody.push_back(item);const std::string message=error.what();recoveryIssues.push_back({L"body:"+std::to_wstring(item.span.start),L"正文公式",L"RECOVERY",std::wstring(message.begin(),message.end()),item.position,item.source});emitProcessingIssue(recoveryIssues.back());
             if(guiWorker)std::puts("UI_PHASE BODY_RECOVERING");
             numbers.reset();
-            if(word.document){invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();}
-            require(CopyFileW(input.c_str(),candidate.c_str(),FALSE)!=0,"Rebuild owned body copy from locked original");setDocxLinkUpdates(candidate);
-            taskTestBoundary(L"BODY_COPY_REBUILT");
-            word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{candidate.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
+            reopenBodyCopy(true);
             std::puts("BODY_CHECKPOINT_RESTORED");std::puts("UI_BODY_RESET");
             for(const auto& issue:recoveryIssues)emitProcessingIssue(issue);
         }}
+        if(numbersRemoved)for(size_t i=0;i<scan.items.size();++i)scan.items[i].span=numberedItems[i].span;
         result.experimentalSkip=experimentalSkip;result.numbering=numbers.summary;result.savedNative=batchSavedNative;
         return result;
     }

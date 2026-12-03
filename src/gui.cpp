@@ -6,6 +6,7 @@
 #include "mathtype_api.h"
 #include "experimental_conversion.h"
 #include "agent_interface.h"
+#include "instant_options.h"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -26,10 +27,6 @@ constexpr UINT BeginInput = WM_APP + 3, NextDocument = WM_APP + 4;
 // 辅助文字和禁用文字分别使用统一色值，避免系统灰字与正文混淆。
 constexpr COLORREF MutedTextColor=RGB(145,158,169),DisabledTextColor=RGB(178,188,197);
 
-struct FileStamp {
-    BY_HANDLE_FILE_INFORMATION value{};
-    bool valid{};
-};
 // 文件选择只读元数据；文档内容在点击开始后由转换进程锁定并识别。
 static FileStamp fileStamp(const std::wstring& path) {
     FileStamp result;
@@ -37,6 +34,10 @@ static FileStamp fileStamp(const std::wstring& path) {
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) { result.valid = GetFileInformationByHandle(file, &result.value) != 0; CloseHandle(file); }
     return result;
+}
+static bool sameFile(const FileStamp& a,const FileStamp& b) {
+    return a.valid&&b.valid&&a.value.dwVolumeSerialNumber==b.value.dwVolumeSerialNumber&&
+        a.value.nFileIndexHigh==b.value.nFileIndexHigh&&a.value.nFileIndexLow==b.value.nFileIndexLow;
 }
 
 static std::wstring trim(std::wstring value) {
@@ -47,20 +48,19 @@ static std::wstring parentPath(const std::wstring& path) { return path.substr(0,
 static std::wstring fileName(const std::wstring& path) { return path.substr(path.find_last_of(L"\\/") + 1); }
 
 static bool legalName(const std::wstring& name) {
-    if (name.size() <= 5 || name.size() > 180 || name.find_first_of(L"<>:\"/\\|?*\r\n\t") != std::wstring::npos ||
-        name.back() == L'.' || name.back() == L' ' || _wcsicmp(name.c_str() + name.size() - 5, L".docx") != 0) return false;
+    if (!supportedWordFile(name) || name.size() > 180 || name.find_first_of(L"<>:\"/\\|?*\r\n\t") != std::wstring::npos) return false;
     auto stem = name.substr(0, name.find('.')); std::transform(stem.begin(), stem.end(), stem.begin(), towupper);
     if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL") return false;
     if (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT") && stem[3] >= L'1' && stem[3] <= L'9') return false;
     return std::none_of(name.begin(), name.end(), [](wchar_t c) { return c < 32; });
 }
 static std::wstring freshOutput(const std::wstring& directory, const std::wstring& name, const std::wstring& input) {
-    require(legalName(name), "Valid new DOCX file name required");
+    require(legalName(name),"请输入有效的 Word 输出文件名。");
     const DWORD attributes = GetFileAttributesW(directory.c_str());
     require(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY), "Existing output directory required");
-    const auto stem = name.substr(0, name.size() - 5);
+    const auto dot=name.find_last_of(L'.');const auto stem=name.substr(0,dot),extension=name.substr(dot);
     for (unsigned int index = 1; index < 10000; ++index) {
-        const auto path = directory + L"\\" + stem + (index == 1 ? L"" : L" (" + std::to_wstring(index) + L")") + L".docx";
+        const auto path = directory + L"\\" + stem + (index == 1 ? L"" : L" (" + std::to_wstring(index) + L")") + extension;
         if (_wcsicmp(path.c_str(), input.c_str()) == 0) continue;
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return path;
     }
@@ -75,9 +75,13 @@ static bool registeredClass(const wchar_t* progId) {
 struct App {
     ComPtr<ID2D1Factory> drawingFactory;ComPtr<ID2D1DCRenderTarget> textTarget;ComPtr<IDWriteFactory> textFactory;
     ComPtr<IDWriteTextFormat> bodyText,headingText,titleText,helpText;
-    HWND window{},fastTooltip{}; HINSTANCE instance{}; UINT dpi{96}; HFONT body{}, heading{}, title{}; HBRUSH white{}, background{};HICON documentIcon{};
-    std::wstring fastHelpText{L"标准：核验与失败恢复。快速：减少读取，跳过核验。极速：转换正文行内和行外的 LaTeX、OMML，使用指定字号；独立行外公式可加从 1 开始的默认右编号。极速不处理额外位置，不核验结果，高级设置不生效。方向键切换档位。"};
+    HWND window{},helpTooltip{}; HINSTANCE instance{}; UINT dpi{96}; HFONT body{}, heading{}, title{}; LONG inputLineHeight{}; HBRUSH white{}, background{};HICON documentIcon{};
+    std::wstring fastHelpText{L"标准会核验结果并尝试恢复失败公式。快速跳过核验。极速直接处理正文普通段落，正向按指定字号生成 MathType，反向按所选定界符导出 LaTeX，并按开关保留或清除右编号。表格等额外位置可用标准或快速。方向键可切换档位。"};
+    std::wstring numberModeHelpText{L"仅重建编号沿用已有公式章节符。智能分章并编号按正文标题和编号格式整理章符、节符，更新已有编号并补齐缺号。文档含公式编号交叉引用时，建议选智能分章并编号。"};
     std::wstring executable, input, task, stopFile, output, resultReport;
+    std::wstring stagedOutput;
+    FileStamp publishedStamp;
+    TaskHandle continuationLock;
     std::wstring install, mathInstallError;
     WorkerClient worker;WorkerState run;
     GuiAcceptance acceptance;
@@ -90,15 +94,52 @@ struct App {
     ULONGLONG batchStarted{}, batchElapsed{},stageStarted{};
     std::string stageKey;
     EquationSpacing inlineSpacing,displaySpacing;
-    EquationNumbering numbering;
+    struct NumberFormatEditor {
+        EquationNumbering values;
+        bool chapterNumber{},sectionNumber{};
+        int chapterStyle{},sectionStyle{},equationStyle{},numberEnclosure{};
+        std::wstring numberSeparator{L"."};
+    };
+    static NumberFormatEditor defaultNumberEditor(bool rebuild) {
+        NumberFormatEditor editor;
+        if(rebuild){
+            editor.values.format=defaultRebuildNumberFormat;
+            editor.chapterNumber=true;
+            editor.numberSeparator=L"-";
+        }
+        return editor;
+    }
+    NumberFormatEditor conversionFormat,rebuildFormat=defaultNumberEditor(true);
+    InstantAction instantAction{};
     ExperimentalOptions experimental;
     bool convertOmml{true};
     ConversionMode conversionMode{ConversionMode::Standard};
     int normalScope{},normalFollowSize{};
-    float fastPosition{},fastStart{},fastTarget{};ULONGLONG fastStarted{};
-    bool chapterNumber{},sectionNumber{};
-    int chapterStyle{},sectionStyle{},equationStyle{},numberEnclosure{};
-    std::wstring numberSeparator{L"."};
+    struct SliderMotion {
+        float position{},from{},target{};
+        ULONGLONG started{};
+        void advance(HWND child) {
+            if(!started)return;
+            const float time=std::min(static_cast<float>(GetTickCount64()-started)/180.0f,1.0f),remaining=1-time;
+            position=from+(target-from)*(1-remaining*remaining*remaining);
+            if(time>=1){position=target;started=0;KillTimer(child,92);}
+        }
+        void follow(HWND child,float value) {
+            if(started){KillTimer(child,92);started=0;}
+            position=target=value;InvalidateRect(child,nullptr,FALSE);
+        }
+        void slideTo(HWND child,float value) {
+            if(target==value)return;
+            // 连续切换从当前画面过渡，遵从系统界面动画设置。
+            advance(child);from=position;target=value;
+            BOOL animate=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);
+            if(!animate){follow(child,value);return;}
+            started=GetTickCount64();SetTimer(child,92,15,nullptr);
+            InvalidateRect(child,nullptr,FALSE);
+        }
+    } modeMotion,keepNumbersMotion{};
+    int switchPressX{};
+    bool switchDragging{};
     HIMAGELIST queueImages{};
     HWND hotControl{},pressedControl{};int hotHalf{};
     std::wstring interfaceFont{L"Microsoft YaHei UI"};
@@ -111,39 +152,35 @@ struct App {
     }
     HWND control(int id) const { return GetDlgItem(window, id); }
     void set(int id, const std::wstring& value) const { if(windowText(control(id))!=value)SetWindowTextW(control(id), value.c_str()); }
+    std::wstring rebuildPreviewText() const {
+        const auto sample=numberParts(rebuildFormat.values,1);
+        return L"编号预览　"+sample.before+sample.digits+sample.after;
+    }
     void enable(int id,bool enabled) const {if((IsWindowEnabled(control(id))!=FALSE)!=enabled)EnableWindow(control(id),enabled);}
     void show(int id,bool visible) const {if(((GetWindowLongPtrW(control(id),GWL_STYLE)&WS_VISIBLE)!=0)!=visible)ShowWindow(control(id),visible?SW_SHOW:SW_HIDE);}
-    void updateFastTransition(HWND child) {
-        if(!fastStarted)return;
-        const float time=std::min(static_cast<float>(GetTickCount64()-fastStarted)/180.0f,1.0f),remaining=1-time;
-        fastPosition=fastStart+(fastTarget-fastStart)*(1-remaining*remaining*remaining);
-        if(time>=1){fastStarted=0;KillTimer(child,92);}
+    bool switchOn(int id) const {return SendMessageW(control(id),TBM_GETPOS,0,0)!=0;}
+    void syncKeepNumbersSwitch() {
+        const bool on=switchOn(KeepRightNumbers);
+        set(KeepRightNumbers,windowText(control(KeepRightNumbersLabel))+(on?L"：开启":L"：关闭"));
+        keepNumbersMotion.slideTo(control(KeepRightNumbers),on?1.f:0.f);
     }
-    void startFastTransition(HWND child) {
-        const float target=static_cast<float>(static_cast<int>(conversionMode));
-        if(target==fastTarget)return;
-        // 连续点击从当前画面反向过渡；系统关闭界面动画时立即显示最终状态。
-        updateFastTransition(child);fastStart=fastPosition;fastTarget=target;
-        BOOL animate=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);
-        if(animate){fastStarted=GetTickCount64();SetTimer(child,92,15,nullptr);}
-        else{fastPosition=target;fastStarted=0;KillTimer(child,92);}
-        InvalidateRect(child,nullptr,FALSE);
-    }
-    void setConversionMode(ConversionMode mode) {
+    void setConversionMode(ConversionMode mode) {setConversionMode(mode,reverseMode);}
+    void setConversionMode(ConversionMode mode,bool reverse) {
         if(batchRunning)return;
-        if(reverseMode&&mode==ConversionMode::Ultra)mode=ConversionMode::Standard;
         const bool wasUltra=conversionMode==ConversionMode::Ultra,isUltra=mode==ConversionMode::Ultra;
-        if(isUltra&&!wasUltra){
+        const bool fixedBefore=wasUltra&&!reverseMode,fixedNow=isUltra&&!reverse;
+        reverseMode=reverse;
+        if(fixedNow&&!fixedBefore){
             normalScope=static_cast<int>(SendMessageW(control(ModeBox),CB_GETCURSEL,0,0));
             normalFollowSize=static_cast<int>(SendMessageW(control(FollowSize),CB_GETCURSEL,0,0));
             SendMessageW(control(ModeBox),CB_SETCURSEL,0,0);SendMessageW(control(FollowSize),CB_SETCURSEL,1,0);
             if(normalFollowSize==0)set(SizeBox,L"12");
-        }else if(wasUltra&&!isUltra){
+        }else if(fixedBefore&&!fixedNow){
             SendMessageW(control(ModeBox),CB_SETCURSEL,normalScope,0);SendMessageW(control(FollowSize),CB_SETCURSEL,normalFollowSize,0);
         }
         conversionMode=mode;SendMessageW(control(FastConversion),TBM_SETPOS,TRUE,static_cast<LPARAM>(mode));
-        set(FastConversion,L"转换模式："+std::wstring(conversionModeLabel(mode)));startFastTransition(control(FastConversion));
-        set(StyleNote,isUltra?L"正文 LaTeX 与 OMML · 未核验\r\n行内/行外 · 指定字号 · 行外可编号":mode==ConversionMode::Fast?L"快速转换 · 跳过核验":reverseMode?L"标准转换 · 极速不支持反向转换":L"标准转换 · 核验与失败恢复");
+        set(FastConversion,L"转换模式："+std::wstring(conversionModeLabel(mode)));modeMotion.slideTo(control(FastConversion),static_cast<float>(mode));
+        set(StyleNote,isUltra?(reverse?L"极速导出 · 仅正文公式 · 跳过核验":L"极速转换 · 指定字号 · 跳过核验"):mode==ConversionMode::Fast?L"快速转换 · 跳过核验":L"标准转换 · 核验与失败恢复");
         if(wasUltra!=isUltra)layout();refresh();
     }
     void animateProgress(bool active) {
@@ -157,7 +194,12 @@ struct App {
         acceptance.progress(window,current);
     }
     int px(int value) const { return MulDiv(value, static_cast<int>(dpi), 96); }
+    void releaseContinuation() {
+        if(continuationLock.value&&continuationLock.value!=INVALID_HANDLE_VALUE)CloseHandle(continuationLock.value);
+        continuationLock.value=nullptr;
+    }
     bool cleanupTask() {
+        releaseContinuation();
         // 临时目录由本实例唯一创建，仅清理登记的任务文件，不递归删除或枚举用户目录。
         if (task.empty()) return true;
         bool clean=true;size_t completed{};
@@ -167,6 +209,8 @@ struct App {
             if (!path.empty() && !DeleteFileW(path.c_str()) && GetLastError()!=ERROR_FILE_NOT_FOUND) clean=false;
             if(reporting)countProgress(++completed,4);
         }
+        if(!stagedOutput.empty()&&sameFile(fileStamp(stagedOutput),publishedStamp)&&!DeleteFileW(stagedOutput.c_str()))clean=false;
+        else{stagedOutput.clear();publishedStamp={};}
         if(!RemoveDirectoryW(task.c_str())&&GetLastError()!=ERROR_PATH_NOT_FOUND)clean=false;
         if(reporting)countProgress(4,4);
         if(clean){task.clear(); stopFile.clear(); resultReport.clear();}return clean;
@@ -191,10 +235,13 @@ struct App {
         HFONT nextBody=CreateFontIndirectW(&font); font.lfHeight=-px(14); font.lfWeight=FW_SEMIBOLD;
         HFONT nextHeading=CreateFontIndirectW(&font); font.lfHeight=-px(20); HFONT nextTitle=CreateFontIndirectW(&font);
         require(nextBody&&nextHeading&&nextTitle,"Create DPI interface fonts");
+        HDC dc=GetDC(window);auto previous=SelectObject(dc,nextBody);TEXTMETRICW metrics{};
+        const BOOL measured=GetTextMetricsW(dc,&metrics);SelectObject(dc,previous);ReleaseDC(window,dc);
+        require(measured,"Measure interface input font");inputLineHeight=metrics.tmHeight;
         for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(nextBody),TRUE);
-        for(int id:{FileHeading,StyleHeading,OutputHeading})SendMessageW(control(id),WM_SETFONT,reinterpret_cast<WPARAM>(nextHeading),TRUE);
+        for(int id:{FileHeading,StyleHeading,OutputHeading,RebuildHeading})SendMessageW(control(id),WM_SETFONT,reinterpret_cast<WPARAM>(nextHeading),TRUE);
         SendMessageW(control(Title),WM_SETFONT,reinterpret_cast<WPARAM>(nextTitle),TRUE);
-        if(fastTooltip){SendMessageW(fastTooltip,WM_SETFONT,reinterpret_cast<WPARAM>(nextBody),TRUE);SendMessageW(fastTooltip,TTM_SETMAXTIPWIDTH,0,px(360));}
+        if(helpTooltip){SendMessageW(helpTooltip,WM_SETFONT,reinterpret_cast<WPARAM>(nextBody),TRUE);SendMessageW(helpTooltip,TTM_SETMAXTIPWIDTH,0,px(360));}
         for(auto old:{body,heading,title})if(old)DeleteObject(old);body=nextBody;heading=nextHeading;title=nextTitle;
     }
     void create() {
@@ -219,11 +266,12 @@ struct App {
         add(Forward,L"BUTTON",L"LaTeX → MathType",BS_OWNERDRAW|WS_TABSTOP|WS_GROUP);
         add(Reverse,L"BUTTON",L"MathType → LaTeX",BS_OWNERDRAW|WS_TABSTOP);
         add(FileHeading,L"STATIC",L"待处理文档");
-        add(FilePath,L"STATIC",L"拖入 .docx 文件，可多选",SS_LEFT|SS_ENDELLIPSIS);
+        add(FilePath,L"STATIC",L"拖入 .doc 或 .docx 文件，可多选",SS_LEFT|SS_ENDELLIPSIS);
         add(Choose,L"BUTTON",L"添加文件",BS_OWNERDRAW|WS_TABSTOP);
         add(AddFolder,L"BUTTON",L"添加文件夹",BS_OWNERDRAW|WS_TABSTOP);
         add(ClearQueue,L"BUTTON",L"清空列表",BS_OWNERDRAW|WS_TABSTOP);
         add(Existing,L"STATIC",L"0 个文件",SS_ENDELLIPSIS);
+        add(InstantHeading,L"STATIC",L"编号处理范围：选中的文档，未选时处理全部",SS_ENDELLIPSIS);
         add(QueueList,WC_LISTVIEWW,L"",LVS_REPORT|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|WS_TABSTOP);
         ListView_SetExtendedListViewStyle(control(QueueList),LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP|LVS_EX_INFOTIP);
         ListView_SetBkColor(control(QueueList),RGB(255,255,255));ListView_SetTextBkColor(control(QueueList),RGB(255,255,255));ListView_SetTextColor(control(QueueList),RGB(48,65,79));
@@ -247,6 +295,9 @@ struct App {
         add(InlineDelimiterLabel,L"STATIC",L"行内定界符");add(InlineDelimiterNote,L"STATIC",L"$...$（固定）");add(DisplayDelimiterLabel,L"STATIC",L"行外定界符");
         add(Bracket,L"BUTTON",L"\\[...\\]",BS_AUTORADIOBUTTON|WS_TABSTOP|WS_GROUP);add(Dollar,L"BUTTON",L"$$...$$",BS_AUTORADIOBUTTON);
         SendMessageW(control(Bracket),BM_SETCHECK,BST_CHECKED,0);
+        add(KeepRightNumbersLabel,L"STATIC",L"保留右编号",SS_NOTIFY);
+        auto keepNumbers=add(KeepRightNumbers,TRACKBAR_CLASSW,L"保留右编号：关闭",TBS_HORZ|TBS_NOTICKS|WS_GROUP|WS_TABSTOP);
+        SendMessageW(keepNumbers,TBM_SETRANGE,FALSE,MAKELPARAM(0,1));
         add(FastLabel,L"STATIC",L"转换模式");
         add(FastConversion,TRACKBAR_CLASSW,L"转换模式：标准",TBS_HORZ|TBS_NOTICKS|WS_TABSTOP);
         SendMessageW(control(FastConversion),TBM_SETRANGE,FALSE,MAKELPARAM(0,2));SendMessageW(control(FastConversion),TBM_SETPAGESIZE,0,1);
@@ -258,25 +309,37 @@ struct App {
         add(DirectoryBox,L"EDIT",L"原文件所在文件夹",ES_READONLY|ES_AUTOHSCROLL);
         add(ChooseDirectory,L"BUTTON",L"浏览",BS_OWNERDRAW|WS_TABSTOP);add(NameLabel,L"STATIC",L"文件名后缀");
         add(NameBox,L"EDIT",L"_MathType",ES_AUTOHSCROLL|WS_TABSTOP);SendMessageW(control(NameBox),EM_SETLIMITTEXT,64,0);
-        add(OutputNote,L"STATIC",L"保留原件，重名时自动添加序号");
+        add(OutputNote,L"STATIC",L"首次另存副本，后续操作更新同一副本");
+        add(RebuildHeading,L"STATIC",L"编号处理设置");
+        add(RebuildAdvanced,L"BUTTON",L"高级设置",BS_OWNERDRAW|WS_TABSTOP);
+        add(NumberModeLabel,L"STATIC",L"处理方式");
+        add(NumberModeHelp,L"BUTTON",numberModeHelpText.c_str(),BS_OWNERDRAW|WS_TABSTOP);
+        add(RebuildOnly,L"BUTTON",L"仅重建编号",BS_AUTORADIOBUTTON|WS_GROUP);
+        add(SmartNumbering,L"BUTTON",L"智能分章并编号",BS_AUTORADIOBUTTON|WS_TABSTOP);
+        CheckDlgButton(window,SmartNumbering,BST_CHECKED);
+        add(RebuildPreview,L"STATIC",rebuildPreviewText().c_str(),SS_ENDELLIPSIS|WS_GROUP);
         add(Status,L"STATIC",L"就绪");add(Elapsed,L"STATIC",L"已用时 00:00");add(Progress,PROGRESS_CLASSW,L"",PBS_SMOOTH);
-        add(Start,L"BUTTON",L"开始转换",BS_OWNERDRAW|WS_TABSTOP);add(Stop,L"BUTTON",L"安全停止",BS_OWNERDRAW|WS_TABSTOP);
+        add(Stop,L"BUTTON",L"安全停止",BS_OWNERDRAW|WS_TABSTOP);
+        add(RebuildNumbers,L"BUTTON",instantLabel(InstantAction::RebuildNumbers),BS_OWNERDRAW|WS_TABSTOP);
+        add(Start,L"BUTTON",L"开始转换",BS_OWNERDRAW|WS_TABSTOP);
         createFonts();
         for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
             wchar_t kind[32]{};GetClassNameW(child,kind,32);if(!_wcsicmp(kind,L"Static"))SetWindowSubclass(child,paintLabel,1,reinterpret_cast<DWORD_PTR>(this));
         }
         for(int id:{SizeBox,DirectoryBox,NameBox}){SetWindowSubclass(control(id),paintInput,1,reinterpret_cast<DWORD_PTR>(this));SetWindowPos(control(id),nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);}
         SendMessageW(control(ModeBox),CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),px(30));
-        for(int id:{Forward,Reverse,FastConversion,FastHelp,Choose,AddFolder,ClearQueue,Advanced,ChooseDirectory,Start,Stop,ModeBox,FollowSize,AddNumbers,SizeSpin,Progress,Bracket,Dollar,QueueList})
+        for(int id:{Forward,Reverse,FastConversion,FastHelp,NumberModeHelp,Choose,AddFolder,ClearQueue,Advanced,RebuildAdvanced,RebuildOnly,SmartNumbering,KeepRightNumbers,ChooseDirectory,Start,Stop,ModeBox,FollowSize,AddNumbers,SizeSpin,Progress,Bracket,Dollar,QueueList,RebuildNumbers})
             SetWindowSubclass(control(id),paintControl,1,reinterpret_cast<DWORD_PTR>(this));
-        // 由系统管理悬停说明；三档滑块保留系统键盘和可访问接口。
-        fastTooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+        // 两个问号共用系统悬停提示，使用各自的说明作为可访问名称。
+        helpTooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
             CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,window,nullptr,instance,nullptr);
-        require(fastTooltip!=nullptr,"Create fast conversion tooltip");
+        require(helpTooltip!=nullptr,"Create settings tooltip");
         TOOLINFOW help{sizeof(help)};help.hwnd=window;help.uFlags=TTF_IDISHWND|TTF_SUBCLASS;
-        help.uId=reinterpret_cast<UINT_PTR>(control(FastHelp));help.lpszText=fastHelpText.data();
-        require(SendMessageW(fastTooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&help))!=FALSE,"Attach fast conversion tooltip");
-        SendMessageW(fastTooltip,WM_SETFONT,reinterpret_cast<WPARAM>(body),FALSE);SendMessageW(fastTooltip,TTM_SETMAXTIPWIDTH,0,px(360));
+        for(auto [id,text]:{std::pair{FastHelp,fastHelpText.data()},std::pair{NumberModeHelp,numberModeHelpText.data()}}){
+            help.uId=reinterpret_cast<UINT_PTR>(control(id));help.lpszText=text;
+            require(SendMessageW(helpTooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&help))!=FALSE,"Attach settings tooltip");
+        }
+        SendMessageW(helpTooltip,WM_SETFONT,reinterpret_cast<WPARAM>(body),FALSE);SendMessageW(helpTooltip,TTM_SETMAXTIPWIDTH,0,px(360));
         SHFILEINFOW fileInfo{};if(SHGetFileInfoW(L".docx",FILE_ATTRIBUTE_NORMAL,&fileInfo,sizeof(fileInfo),SHGFI_ICON|SHGFI_LARGEICON|SHGFI_USEFILEATTRIBUTES))documentIcon=fileInfo.hIcon;
         queueImages=ImageList_Create(px(24),px(32),ILC_COLOR32|ILC_MASK,1,1);require(queueImages!=nullptr,"Create document queue icons");
         if(documentIcon)ImageList_AddIcon(queueImages,documentIcon);ListView_SetImageList(control(QueueList),queueImages,LVSIL_SMALL);
@@ -292,14 +355,16 @@ struct App {
         return (SendMessageW(control(Bracket),BM_GETCHECK,0,0)==BST_CHECKED) != (SendMessageW(control(Dollar),BM_GETCHECK,0,0)==BST_CHECKED);
     }
     void updateDirectionControls() {
-        for (int id : {ModeLabel,ModeBox,SizeLabel,SizeBox,SizeSpin,FollowSize,AddNumbers,NumberLabel}) show(id,!reverseMode);
-        for (int id : {InlineDelimiterLabel,InlineDelimiterNote,DisplayDelimiterLabel,Bracket,Dollar}) show(id,reverseMode);
+        for (int id : {ModeLabel,ModeBox,SizeLabel,SizeBox,SizeSpin,FollowSize,AddNumbers,NumberLabel,
+                       InstantHeading,RebuildHeading,RebuildAdvanced,NumberModeLabel,NumberModeHelp,
+                       RebuildOnly,SmartNumbering,RebuildPreview,RebuildNumbers}) show(id,!reverseMode);
+        for (int id : {InlineDelimiterLabel,InlineDelimiterNote,DisplayDelimiterLabel,Bracket,Dollar,KeepRightNumbersLabel,KeepRightNumbers}) show(id,reverseMode);
         set(StyleHeading,reverseMode?L"导出格式":L"转换设置");
         show(Advanced,true);
     }
     void setDirection(bool reverse) {
-        if(batchRunning||reverseMode==reverse)return;reverseMode=reverse;setConversionMode(conversionMode);updateDirectionControls();
-        set(NameBox,reverse?L"_LaTeX":L"_MathType");refresh();
+        if(batchRunning||reverseMode==reverse)return;setConversionMode(conversionMode,reverse);updateDirectionControls();
+        set(NameBox,reverse?L"_LaTeX":L"_MathType");layout();refresh();
         if(acceptance.interactive()&&!input.empty()&&acceptance.step==0)acceptance.advance(acceptanceView());
         InvalidateRect(control(Forward),nullptr,TRUE);InvalidateRect(control(Reverse),nullptr,TRUE);
     }
@@ -326,26 +391,36 @@ struct App {
         move(Title,18,16,300,32);move(Forward,width-314,17,148,30);move(Reverse,width-166,17,148,30);
         move(FileHeading,left,88,144,24);move(Existing,left+146,88,120,24);move(ClearQueue,middle-96,86,72,28);
         move(FilePath,left+14,136,lw-204,30);move(Choose,middle-194,134,76,32);move(AddFolder,middle-112,134,88,32);
-        move(QueueList,left,196,lw,height-324);move(StageHeading,left,height-116,lw,24);
+        move(InstantHeading,left,188,lw,22);
+        const int queueTop=reverseMode?188:220;
+        move(QueueList,left,queueTop,lw,height-128-queueTop);move(StageHeading,left,height-116,lw,24);
         // 总宽度不变，预留纵向滚动条，其余空间交给文档名称。
         ListView_SetColumnWidth(control(QueueList),0,px(lw)-px(52)-px(76)-px(36)-px(44)-GetSystemMetricsForDpi(SM_CXVSCROLL,dpi));
         ListView_SetColumnWidth(control(QueueList),1,px(52));ListView_SetColumnWidth(control(QueueList),2,px(76));
         ListView_SetColumnWidth(control(QueueList),3,px(36));ListView_SetColumnWidth(control(QueueList),4,px(44));
-        move(StyleHeading,right,88,rw-90,24);move(Advanced,width-116,86,84,28);
-        move(ModeLabel,right,130,74,34);move(ModeBox,right+82,130,rw-82,240);
+        move(StyleHeading,right,85,rw-90,24);move(Advanced,width-116,83,84,26);
+        move(ModeLabel,right,115,74,30);move(ModeBox,right+82,115,rw-82,240);
         const bool fixed=SendMessageW(control(FollowSize),CB_GETCURSEL,0,0)==1;
-        move(SizeLabel,right,170,74,34);move(FollowSize,right+82,170,rw-82-(fixed?100:0),200);move(SizeBox,width-120,170,64,34);move(SizeSpin,width-56,170,24,34);
-        move(NumberLabel,right,210,74,34);move(AddNumbers,right+82,210,rw-82,200);
-        move(InlineDelimiterLabel,right,132,88,30);move(InlineDelimiterNote,right+90,132,rw-90,30);
-        move(DisplayDelimiterLabel,right,172,88,30);move(Bracket,right+90,170,88,32);move(Dollar,right+182,170,80,32);
-        move(FastLabel,right,250,52,32);move(FastHelp,right+56,258,16,16);move(FastConversion,right+82,250,rw-82,32);
-        move(StyleNote,right,284,rw,36);
-        move(OutputHeading,right,324,rw,24);move(DirectoryLabel,right,350,74,28);
-        move(OriginalDirectory,right+82,346,90,30);move(CustomDirectory,right+180,346,90,30);
-        move(DirectoryBox,right+82,382,rw-142,34);move(ChooseDirectory,width-84,382,52,34);
-        move(NameLabel,right,426,78,32);move(NameBox,right+82,424,rw-82,34);move(OutputNote,right,464,rw,22);
-        move(Status,18,height-60,width-476,24);move(Elapsed,width-452,height-60,196,24);
-        move(Stop,width-250,height-62,90,34);move(Start,width-154,height-62,136,34);move(Progress,18,height-20,width-36,5);
+        move(SizeLabel,right,149,74,30);move(FollowSize,right+82,149,rw-82-(fixed?100:0),200);move(SizeBox,width-120,149,64,30);move(SizeSpin,width-56,149,24,30);
+        move(NumberLabel,right,183,74,30);move(AddNumbers,right+82,183,rw-82,200);
+        move(InlineDelimiterLabel,right,115,88,30);move(InlineDelimiterNote,right+90,115,rw-90,30);
+        move(DisplayDelimiterLabel,right,149,88,30);move(Bracket,right+90,149,88,30);move(Dollar,right+182,149,80,30);
+        move(KeepRightNumbersLabel,right,183,88,30);move(KeepRightNumbers,right+90,185,34,26);
+        move(FastLabel,right,217,52,28);move(FastHelp,right+56,223,16,16);move(FastConversion,right+82,217,rw-82,28);
+        move(StyleNote,right,246,rw,20);
+        move(OutputHeading,right,272,rw,24);move(DirectoryLabel,right,296,74,26);
+        move(OriginalDirectory,right+82,296,90,26);move(CustomDirectory,right+180,296,90,26);
+        move(DirectoryBox,right+82,324,rw-142,28);move(ChooseDirectory,width-84,324,52,28);
+        move(NameLabel,right,355,78,28);move(NameBox,right+82,355,rw-82,28);move(OutputNote,right,383,rw,20);
+        move(RebuildHeading,right,410,rw-90,26);move(RebuildAdvanced,width-116,410,84,26);
+        move(NumberModeLabel,right,440,52,26);move(NumberModeHelp,right+56,445,16,16);
+        move(RebuildOnly,right+82,440,94,26);move(SmartNumbering,right+180,440,std::min(126,rw-180),26);
+        move(RebuildPreview,right,466,rw,20);
+        const int actionWidth=136,gap=6,startX=width-18-actionWidth,rebuildX=startX-gap-actionWidth;
+        const int stopX=(reverseMode?startX:rebuildX)-gap-90,elapsedX=stopX-gap-196;
+        move(Status,18,height-60,elapsedX-18-gap,24);move(Elapsed,elapsedX,height-60,196,24);
+        move(Stop,stopX,height-62,90,34);move(RebuildNumbers,rebuildX,height-62,actionWidth,34);
+        move(Start,startX,height-62,actionWidth,34);move(Progress,18,height-20,width-36,5);
         InvalidateRect(window,nullptr,TRUE);for(int id:{ModeBox,FollowSize,AddNumbers}){SendMessageW(control(id),CB_SETITEMHEIGHT,0,px(28));SendMessageW(control(id),CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),px(28));}
     }
     bool style(double& points,std::wstring& why) const {
@@ -367,9 +442,13 @@ struct App {
         const bool original=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED;
         const auto attributes=GetFileAttributesW(windowText(control(DirectoryBox)).c_str());
         const auto suffix=windowText(control(NameBox));
-        const bool validOutput=legalName(L"document"+suffix+L".docx")&&(original||(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY)));
-        enable(Start,!batchRunning&&!documents.empty()&&wordDetected&&mathDetected&&validStyle&&validOutput);
-        for(int id:{Choose,AddFolder,ClearQueue,ModeBox,FollowSize,NameBox,Forward,Reverse,FastConversion,Bracket,Dollar,OriginalDirectory,CustomDirectory,Advanced})enable(id,!batchRunning);
+        const auto pending=std::count_if(documents.begin(),documents.end(),[](const QueuedDocument& item){return item.state==DocumentState::Pending;});
+        const bool needsOutput=std::any_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return item.output.empty()&&(!pending||item.state==DocumentState::Pending);});
+        const bool validOutput=!needsOutput||(legalName(L"document"+suffix+L".docx")&&(original||(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY))));
+        const bool wordReady=wordDetected||(reverseMode&&conversionMode==ConversionMode::Ultra&&
+            std::none_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return (!pending||item.state==DocumentState::Pending)&&legacyWordFile(item.path);}));
+        enable(Start,!batchRunning&&!documents.empty()&&wordReady&&mathDetected&&validStyle&&validOutput);
+        for(int id:{Choose,AddFolder,ClearQueue,ModeBox,FollowSize,NameBox,Forward,Reverse,FastConversion,Bracket,Dollar,OriginalDirectory,CustomDirectory,Advanced,RebuildAdvanced,RebuildOnly,SmartNumbering,KeepRightNumbersLabel,KeepRightNumbers})enable(id,!batchRunning);
         if(conversionMode==ConversionMode::Ultra)for(int id:{ModeBox,FollowSize,Advanced})enable(id,false);
         enable(ChooseDirectory,!batchRunning&&!original);enable(DirectoryBox,!batchRunning&&!original);
         const bool fixed=SendMessageW(control(FollowSize),CB_GETCURSEL,0,0)==1;
@@ -377,10 +456,10 @@ struct App {
         enable(AddNumbers,!batchRunning&&SendMessageW(control(ModeBox),CB_GETCURSEL,0,0)!=1);
         show(Stop,batchRunning);enable(Stop,batchRunning&&!closePending&&!batchStopping);
         show(Progress,batchRunning);
-        size_t pending{};for(const auto& item:documents)pending+=item.state==DocumentState::Pending;
-        set(Start,(pending||!batchStarted?L"开始转换":L"重新转换")+(documents.empty()?std::wstring():L"（"+std::to_wstring(pending?pending:documents.size())+L"）"));
+        enable(RebuildNumbers,!reverseMode&&!batchRunning&&!documents.empty());
+        set(Start,(pending||!batchStarted?L"开始转换":L"继续转换")+(documents.empty()?std::wstring():L"（"+std::to_wstring(pending?static_cast<size_t>(pending):documents.size())+L"）"));
         if(!batchRunning&&!run.summary){
-            if(!mathDetected||!wordDetected)set(Status,environmentProblem());else if(documents.empty())set(Status,L"就绪 · 请添加文档");
+            if(!mathDetected||!wordReady)set(Status,environmentProblem());else if(documents.empty())set(Status,L"就绪 · 请添加文档");
             else if(!validStyle)set(Status,reverseMode?L"请选择行外定界符":why);else if(!validOutput)set(Status,L"请设置有效的输出位置和名称");else set(Status,L"准备就绪");
         }
     }
@@ -388,9 +467,28 @@ struct App {
         size_t pending{},done{},errors{};for(const auto& item:documents){pending+=item.state==DocumentState::Pending;done+=item.state==DocumentState::Complete||item.state==DocumentState::Partial;errors+=item.state==DocumentState::Failed;}
         set(Existing,std::to_wstring(documents.size())+L" 个文件");set(StageHeading,L"待转换 "+std::to_wstring(pending)+L"    完成 "+std::to_wstring(done)+L"    失败 "+std::to_wstring(errors));
     }
+    void startRebuild() {
+        if(batchRunning||reverseMode)return;
+        std::vector<size_t> order;
+        for(int i=-1;(i=ListView_GetNextItem(control(QueueList),i,LVNI_SELECTED))>=0;)
+            order.push_back(static_cast<size_t>(i));
+        if(order.empty())for(size_t i=0;i<documents.size();++i)order.push_back(i);
+        instantAction=InstantAction::RebuildNumbers;
+        beginBatch(std::move(order));
+    }
+    void launchInstant() {
+        std::vector<std::wstring> arguments{L"--worker-convert",input,output,resultReport,L"paragraph",stopFile};
+        arguments.push_back(L"--instant="+std::wstring(instantName(instantAction)));
+        if(IsDlgButtonChecked(window,SmartNumbering)==BST_CHECKED)arguments.push_back(L"--recognize-headings");
+        const auto& style=rebuildFormat.values;
+        if(style.custom)arguments.push_back(L"--number-custom");
+        arguments.push_back(L"--number-format="+style.format);
+        acceptance.batchStarted(batchPosition);
+        launch(arguments);
+    }
     void launch(const std::vector<std::wstring>& arguments) {
         const bool hadCounts=run.scanned;
-        worker.join();run.reset(conversionMode);
+        worker.join();run.reset(instantAction==InstantAction::None?conversionMode:ConversionMode::Standard);
         stageKey.clear();stageStarted=GetTickCount64();
         require(SetEnvironmentVariableW(L"DOCX_MATH_GUI_COMMIT",(stopFile+L".commit").c_str())!=0,"Set current GUI publication acknowledgement");
         if(hadCounts)redrawCounts();
@@ -410,16 +508,17 @@ struct App {
         require(!batchRunning,"Wait for current batch before changing inputs");size_t skipped{};
         for(const auto& path:paths){
             const auto resolved=absolutePath(path.c_str());const auto name=fileName(resolved);
-            if(name.size()<=5||name.rfind(L"~$",0)==0||_wcsicmp(name.c_str()+name.size()-5,L".docx")!=0||
-                std::any_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return _wcsicmp(item.path.c_str(),resolved.c_str())==0;})){++skipped;continue;}
+            if(!supportedWordFile(name)||name.rfind(L"~$",0)==0||
+                std::any_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return _wcsicmp(item.path.c_str(),resolved.c_str())==0||_wcsicmp(item.output.c_str(),resolved.c_str())==0;})){++skipped;continue;}
             const auto identity=fileStamp(resolved);if(!identity.valid||(identity.value.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){++skipped;continue;}
+            if(std::any_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return sameFile(item.outputStamp,identity);})){++skipped;continue;}
             ULARGE_INTEGER size{};size.HighPart=identity.value.nFileSizeHigh;size.LowPart=identity.value.nFileSizeLow;
             documents.push_back({resolved,L"",L"",size.QuadPart,DocumentState::Pending});
             auto label=fileName(resolved);LVITEMW row{};row.mask=LVIF_TEXT|LVIF_IMAGE;row.iItem=static_cast<int>(documents.size()-1);row.pszText=label.data();row.iImage=0;
             ListView_InsertItem(control(QueueList),&row);updateRow(documents.size()-1);
         }
         if(!documents.empty()){input=documents.front().path;if(SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED)set(DirectoryBox,parentPath(input));}
-        run.summary=false;redrawCounts();refresh();if(skipped)set(Status,L"已跳过 "+std::to_wstring(skipped)+L" 个重复或非 DOCX 文件");
+        run.summary=false;redrawCounts();refresh();if(skipped)set(Status,L"已跳过 "+std::to_wstring(skipped)+L" 个重复或不支持的文件");
     }
     void chooseInput(const std::wstring& path) {
         addInputs({path});
@@ -444,8 +543,12 @@ struct App {
     void finishBatch() {
         batchElapsed=GetTickCount64()-batchStarted;batchRunning=false;KillTimer(window,4);updateElapsed();animateProgress(false);
         run.summary=true;redrawCounts();refresh();
-        const bool hasFailures=std::any_of(documents.begin(),documents.end(),[](const QueuedDocument& item){return item.state==DocumentState::Failed;});
-        set(Status,batchStopping?L"已停止":hasFailures?L"批次完成 · 双击失败文档查看详情":unverifiedMode(conversionMode)?L"批次完成 · "+std::wstring(conversionModeLabel(conversionMode))+L"输出未经核验":L"批次完成");
+        const bool hasFailures=std::any_of(batchOrder.begin(),batchOrder.end(),[&](size_t index){return documents[index].state==DocumentState::Failed;});
+        if(batchStopping)set(Status,L"已停止");
+        else if(hasFailures)set(Status,L"批次完成 · 有处理失败，点击查看详情");
+        else if(instantAction!=InstantAction::None){
+            set(Status,batchOrder.size()==1&&!run.instantSummary.empty()?run.instantSummary:std::wstring(instantLabel(instantAction))+L" · 批次完成");
+        }else set(Status,unverifiedMode(conversionMode)?L"批次完成 · "+std::wstring(conversionModeLabel(conversionMode))+L"输出未经核验":L"批次完成");
         acceptance.finishedBatch(window,batchElapsed,batchStopping,documents,environmentProblem());
         if(closePending)DestroyWindow(window);
     }
@@ -453,28 +556,57 @@ struct App {
         if(!batchRunning)return;
         if(batchStopping||batchPosition>=batchOrder.size()){finishBatch();return;}
         stageKey="GUI_PREPARING";stageStarted=GetTickCount64();set(Status,L"正在准备文档任务…");updateElapsed();animateProgress(true);UpdateWindow(window);
-        auto& document=documents.at(batchOrder.at(batchPosition));input=document.path;
-        document.mode=conversionMode;const bool ultra=conversionMode==ConversionMode::Ultra;
-        document.state=DocumentState::Running;document.trace.clear();document.problems.clear();document.interrupted={};document.warnings.clear();document.layoutChecked=false;document.exitCode=STILL_ACTIVE;run.lastStage=L"准备任务";document.stage.clear();
+        auto& document=documents.at(batchOrder.at(batchPosition));input=document.output.empty()?document.path:document.output;
+        const bool immediate=instantAction!=InstantAction::None;
+        document.mode=immediate?ConversionMode::Standard:conversionMode;const bool ultra=document.mode==ConversionMode::Ultra;
+        document.state=DocumentState::Running;document.error.clear();document.trace.clear();document.problems.clear();document.interrupted={};document.warnings.clear();document.layoutChecked=false;document.exitCode=STILL_ACTIVE;run.lastStage=L"准备任务";document.stage.clear();
+        document.instantSummary.clear();
         SYSTEMTIME started{};GetLocalTime(&started);wchar_t time[40]{};swprintf_s(time,L"%04d-%02d-%02d %02d:%02d:%02d",started.wYear,started.wMonth,started.wDay,started.wHour,started.wMinute,started.wSecond);
-        document.context=L"程序："+executable+L"\r\n开始时间："+time+L"\r\n方向："+(reverseMode?L"MathType → LaTeX":L"LaTeX → MathType")+L"\r\n";
-        document.context+=L"模式："+std::wstring(conversionModeLabel(conversionMode))+(unverifiedMode(conversionMode)?L"（跳过核验）\r\n":L"\r\n");
-        if(ultra)document.context+=L"范围：正文行内/行外 LaTeX 与 OMML；额外位置保持，高级设置不生效。\r\n字号："+windowText(control(SizeBox))+L" pt\r\n行外右编号："+windowText(control(AddNumbers))+L"（默认格式，从 1 开始）\r\n";
-        else if(!reverseMode)document.context+=L"公式模式："+windowText(control(ModeBox))+L"\r\n字号："+windowText(control(FollowSize))+(SendMessageW(control(FollowSize),CB_GETCURSEL,0,0)==1?L" "+windowText(control(SizeBox))+L" pt":L"")+L"\r\n右编号："+windowText(control(AddNumbers))+L"\r\n行内行距："+spacingArgument(inlineSpacing)+L"；行外行距："+spacingArgument(displaySpacing)+L"\r\n";
-        if(!reverseMode&&!ultra)document.context+=L"Word 原生公式（OMML）："+std::wstring(convertOmml?L"转换":L"保留")+L"\r\n";
+        document.context=L"程序："+executable+L"\r\n开始时间："+time+L"\r\n";
+        if(immediate){
+            document.context+=L"操作："+std::wstring(instantLabel(instantAction))+L"\r\n编号格式："+rebuildFormat.values.format+L"\r\n";
+            document.context+=L"处理方式："+windowText(control(IsDlgButtonChecked(window,SmartNumbering)==BST_CHECKED?SmartNumbering:RebuildOnly))+L"\r\n";
+        }
+        else{
+            document.context+=std::wstring(L"方向：")+(reverseMode?L"MathType → LaTeX":L"LaTeX → MathType")+L"\r\n";
+            document.context+=L"模式："+std::wstring(conversionModeLabel(conversionMode))+(unverifiedMode(conversionMode)?L"（跳过核验）\r\n":L"\r\n");
+            if(ultra&&reverseMode)document.context+=L"范围：正文普通段落的 MathType 和已有 LaTeX 定界符\r\n";
+            else if(ultra)document.context+=L"范围：正文行内/行外 LaTeX 与 OMML；额外位置保持，高级设置不生效。\r\n字号："+windowText(control(SizeBox))+L" pt\r\n行外右编号："+windowText(control(AddNumbers))+L"（默认格式，从 1 开始）\r\n";
+            else if(!reverseMode)document.context+=L"公式模式："+windowText(control(ModeBox))+L"\r\n字号："+windowText(control(FollowSize))+(SendMessageW(control(FollowSize),CB_GETCURSEL,0,0)==1?L" "+windowText(control(SizeBox))+L" pt":L"")+L"\r\n右编号："+windowText(control(AddNumbers))+L"\r\n行内行距："+spacingArgument(inlineSpacing)+L"；行外行距："+spacingArgument(displaySpacing)+L"\r\n";
+            if(!reverseMode&&!ultra)document.context+=L"Word 原生公式（OMML）："+std::wstring(convertOmml?L"转换":L"保留")+L"\r\n";
+        }
         updateRow(batchOrder[batchPosition]);ListView_EnsureVisible(control(QueueList),static_cast<int>(batchOrder[batchPosition]),FALSE);
         try{
-            newTask();std::wstring styleArgument;
+            newTask();
+            if(document.output.empty()){
+                const auto directory=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED?parentPath(input):windowText(control(DirectoryBox));
+                const auto name=fileName(input);const auto dot=name.find_last_of(L'.');
+                output=freshOutput(directory,name.substr(0,dot)+windowText(control(NameBox))+name.substr(dot),input);
+                document.context+=L"输出候选："+output+L"\r\n";
+            }else{
+                // 续处理全程只读锁住已交付的副本，直到下一份结果可提交。
+                continuationLock.value=CreateFileW(input.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+                if(continuationLock.value==INVALID_HANDLE_VALUE)throw std::runtime_error("无法读取上次的结果文件。请确认文件仍在原处，且已在 Word 中关闭。(Win32="+std::to_string(GetLastError())+")");
+                FileStamp current;current.valid=GetFileInformationByHandle(continuationLock.value,&current.value)!=0;
+                require(current.valid&&!(current.value.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT),"无法确认结果文件的身份，请将它另存为普通 Word 文件后重新加入列表。");
+                require(std::none_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return sameFile(fileStamp(item.path),current);}),"工作副本与列表中的原件指向同一文件，已停止处理以保留原件。");
+                // Word 保存时可能替换文件，使用持锁后读到的身份核对本次提交。
+                document.outputStamp=current;
+                stagedOutput=freshOutput(parentPath(input),fileName(task)+input.substr(input.find_last_of(L'.')),input);output=stagedOutput;
+                document.context+=L"继续处理："+input+L"\r\n";
+            }
+            if(immediate){launchInstant();return;}
+            const auto& numbering=conversionFormat.values;
+            std::wstring styleArgument;
             if(!reverseMode){std::wstring why;double points{};require(style(points,why),"Valid point size required");styleArgument=points==0?L"paragraph":L"size="+std::to_wstring(points);}
             else{require(validDelimiter(),"One reverse display delimiter required");styleArgument=SendMessageW(control(Dollar),BM_GETCHECK,0,0)==BST_CHECKED?L"dollar":L"bracket";}
-            const auto directory=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED?parentPath(input):windowText(control(DirectoryBox));
-            const auto name=fileName(input);output=freshOutput(directory,name.substr(0,name.size()-5)+windowText(control(NameBox))+L".docx",input);
-            document.context+=L"输出候选："+output+L"\r\n";
             if(!reverseMode&&!ultra&&SendMessageW(control(AddNumbers),CB_GETCURSEL,0,0)==1)document.context+=L"编号格式："+numbering.format+L"；起始值："+std::to_wstring(numbering.start)+L"；章："+std::to_wstring(numbering.chapter)+L"；节："+std::to_wstring(numbering.section)+L"\r\n";
-            if(reverseMode)document.context+=L"行外定界符："+std::wstring(SendMessageW(control(Dollar),BM_GETCHECK,0,0)==BST_CHECKED?L"$$...$$":L"\\[...\\]")+L"\r\n";
+            if(reverseMode)document.context+=L"行外定界符："+std::wstring(SendMessageW(control(Dollar),BM_GETCHECK,0,0)==BST_CHECKED?L"$$...$$":L"\\[...\\]")+
+                (switchOn(KeepRightNumbers)?L"\r\n公式右编号：保留\r\n":L"\r\n公式右编号：清除\r\n");
             if(!ultra&&experimental.enabled())document.context+=L"实验性功能："+std::wstring(experimental.tables?L"表格 ":L"")+(experimental.textboxes?L"文本框 ":L"")+(experimental.headers?L"页眉页脚 ":L"")+(experimental.notes?L"脚注尾注":L"")+L"（仅转换公式）\r\n";
             std::vector<std::wstring> arguments{reverseMode?L"--worker-reverse":L"--worker-convert",input,output,resultReport,styleArgument,stopFile,install};
-            if(ultra){arguments.push_back(L"--ultra");arguments.push_back(L"--scope=all");if(SendMessageW(control(AddNumbers),CB_GETCURSEL,0,0)==1)arguments.push_back(L"--numbers");}
+            if(reverseMode&&switchOn(KeepRightNumbers))arguments.push_back(L"--keep-right-numbers");
+            if(ultra){arguments.push_back(L"--ultra");arguments.push_back(L"--scope=all");if(!reverseMode&&SendMessageW(control(AddNumbers),CB_GETCURSEL,0,0)==1)arguments.push_back(L"--numbers");}
             else {
             if(!reverseMode){const auto mode=SendMessageW(control(ModeBox),CB_GETCURSEL,0,0);arguments.push_back(mode==1?L"--scope=inline":mode==2?L"--scope=display":L"--scope=all");if(mode!=1&&SendMessageW(control(AddNumbers),CB_GETCURSEL,0,0)==1){
                     arguments.push_back(L"--numbers");if(numbering.custom)arguments.push_back(L"--number-custom");arguments.push_back(L"--number-format="+numbering.format);
@@ -495,13 +627,20 @@ struct App {
             document.state=DocumentState::Failed;document.error=failureText(fromUtf8(exception.what()));document.stage=run.lastStage;document.exitCode=1;run.busy=false;updateRow(batchOrder[batchPosition]);
             document.problems={{0,L"",L"",L"",fromUtf8(exception.what()),L"TASK_FAILED",L""}};
             if(!cleanupTask()){document.error+=L"；临时文件未清理："+task;batchStopping=true;}
+            redrawCounts();
             ++batchPosition;PostMessageW(window,NextDocument,0,0);
         }
     }
     void startConversion() {
         if(!IsWindowEnabled(control(Start)))return;
-        batchOrder.clear();for(size_t i=0;i<documents.size();++i)if(documents[i].state==DocumentState::Pending)batchOrder.push_back(i);
-        if(batchOrder.empty())for(size_t i=0;i<documents.size();++i){documents[i].state=DocumentState::Pending;documents[i].output.clear();documents[i].error.clear();documents[i].problems.clear();documents[i].interrupted={};documents[i].warnings.clear();documents[i].layoutChecked=false;documents[i].context.clear();documents[i].trace.clear();documents[i].stage.clear();documents[i].exitCode=STILL_ACTIVE;updateRow(i);batchOrder.push_back(i);}
+        std::vector<size_t> order;for(size_t i=0;i<documents.size();++i)if(documents[i].state==DocumentState::Pending)order.push_back(i);
+        if(order.empty())for(size_t i=0;i<documents.size();++i)order.push_back(i);
+        instantAction=InstantAction::None;
+        beginBatch(std::move(order));
+    }
+    void beginBatch(std::vector<size_t> order) {
+        if(batchRunning||order.empty())return;
+        batchOrder=std::move(order);
         batchPosition=0;batchRunning=true;batchStopping=false;batchStarted=GetTickCount64();batchElapsed=0;SetTimer(window,4,1000,nullptr);updateElapsed();nextDocument();
     }
     void stop() {
@@ -521,7 +660,7 @@ struct App {
         if(!update.label.empty()&&*displayStage&&stageKey!=displayStage){stageKey=displayStage;stageStarted=GetTickCount64();}
         switch(update.event) {
         case WorkerEvent::CommitReady:
-            saveNew(stopFile+L".commit","");run.acceptingResult=true;show(Stop,false);break;
+            publishedStamp=fileStamp(output);saveNew(stopFile+L".commit","");run.acceptingResult=true;show(Stop,false);break;
         case WorkerEvent::ScanCounts:
             acceptance.scanned(run,batchPosition);
             redrawCounts();break;
@@ -543,16 +682,37 @@ struct App {
         worker.join();animateProgress(false);
         const bool cancelled=run.finish(code,output,resultReport);
         auto& document=documents.at(batchOrder.at(batchPosition));
+        if(!run.workerFailed&&!cancelled){
+            try{
+                require(sameFile(fileStamp(output),publishedStamp),"待交付文件已被移动或替换，无法登记本次结果。");
+                if(!stagedOutput.empty()){
+                    require(sameFile(fileStamp(document.output),document.outputStamp),"处理期间工作副本已被移动或替换，本次结果未写入。");
+                    releaseContinuation();
+                    require(MoveFileExW(stagedOutput.c_str(),document.output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,"无法更新工作副本。请关闭结果文档，并检查保存目录的写入权限。");
+                    output=document.output;
+                }else document.output=output;
+                document.outputStamp=publishedStamp;
+                acceptance.keepReport(resultReport,batchPosition);
+            }catch(const std::exception& exception){
+                code=1;run.workerFailed=true;run.error=fromUtf8(exception.what());
+                run.problems.push_back({0,L"",L"",L"",run.error,L"TASK_FAILED",L""});
+            }
+        }
+        if(!run.workerFailed&&!cancelled&&!run.instantSummary.empty()){
+            document.instantSummary=run.instantSummary;
+            document.context+=run.instantSummary+L"\r\n";
+        }
         document.state=cancelled?DocumentState::Cancelled:run.workerFailed?DocumentState::Failed:run.outcome==L"PARTIAL"?DocumentState::Partial:DocumentState::Complete;
         document.error=run.error;document.stage=run.lastStage;document.exitCode=code;
         document.problems=std::move(run.problems);document.interrupted=std::move(run.interrupted);document.warnings=std::move(run.warnings);document.layoutChecked=run.layoutChecked;
-        if(!run.workerFailed&&!cancelled){
-            document.output=output;
-            acceptance.keepReport(resultReport,batchPosition);
-        }
         const auto taskDirectory=task;
         const bool clean=cleanupTask();
-        if(!clean){document.state=DocumentState::Failed;document.error+=L"\r\n临时文件未清理："+task;document.problems.push_back({0,L"",L"",L"",L"任务临时文件未能清理。",L"TASK_FAILED",L""});run.workerFailed=true;batchStopping=true;}
+        if(!clean){
+            if(document.state==DocumentState::Complete)document.state=DocumentState::Partial;
+            document.error+=L"\r\n临时文件未清理："+task;
+            document.problems.push_back({0,L"",L"",L"",L"任务临时文件未能清理。",L"TASK_FAILED",L""});
+            run.workerFailed=true;batchStopping=true;
+        }
         updateRow(batchOrder[batchPosition]);redrawCounts();
         if(cancelled)batchStopping=true;
         acceptance.finishedItem(acceptanceView(),code,taskDirectory,clean,cancelled,closePending,batchPosition);
@@ -562,7 +722,7 @@ struct App {
         if(acceptance.interactive()&&!cancelled&&!run.workerFailed&&!closePending)acceptance.advance(acceptanceView());
     }
     void selectFile() {
-        std::vector<wchar_t> paths(65536);OPENFILENAMEW dialog{sizeof(dialog)};dialog.hwndOwner=window;dialog.lpstrFilter=L"Word 文档 (*.docx)\0*.docx\0\0";
+        std::vector<wchar_t> paths(65536);OPENFILENAMEW dialog{sizeof(dialog)};dialog.hwndOwner=window;dialog.lpstrFilter=L"Word 文档 (*.doc; *.docx)\0*.doc;*.docx\0\0";
         dialog.lpstrFile=paths.data();dialog.nMaxFile=static_cast<DWORD>(paths.size());dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER|OFN_ALLOWMULTISELECT;
         if(GetOpenFileNameW(&dialog)){
             std::vector<std::wstring> selected;const std::wstring first=paths.data();auto next=paths.data()+first.size()+1;
@@ -577,15 +737,16 @@ struct App {
         ComPtr<IShellItem> selected;check(dialog->GetResult(&selected),"Selected output folder");PWSTR path{};check(selected->GetDisplayName(SIGDN_FILESYSPATH,&path),"Output folder path");
         const std::wstring directory=path;CoTaskMemFree(path);
         if(addFolder){
-            std::vector<std::wstring> paths;WIN32_FIND_DATAW entry{};const auto search=FindFirstFileW((directory+L"\\*.docx").c_str(),&entry);
-            if(search!=INVALID_HANDLE_VALUE){do{if(!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))paths.push_back(directory+L"\\"+entry.cFileName);}while(FindNextFileW(search,&entry));FindClose(search);}
+            std::vector<std::wstring> paths;WIN32_FIND_DATAW entry{};const auto search=FindFirstFileW((directory+L"\\*.doc*").c_str(),&entry);
+            if(search!=INVALID_HANDLE_VALUE){do{if(!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&supportedWordFile(entry.cFileName))paths.push_back(directory+L"\\"+entry.cFileName);}while(FindNextFileW(search,&entry));FindClose(search);}
             std::sort(paths.begin(),paths.end(),[](const auto& a,const auto& b){return _wcsicmp(a.c_str(),b.c_str())<0;});addInputs(paths);
         }else{set(DirectoryBox,directory);CheckRadioButton(window,OriginalDirectory,CustomDirectory,CustomDirectory);refresh();}
     }
     void openDocument(int index) {
         if(index<0||static_cast<size_t>(index)>=documents.size())return;const auto& item=documents[static_cast<size_t>(index)];
-        if(item.state==DocumentState::Failed||item.state==DocumentState::Cancelled)showDetails(index);
-        else if(!item.output.empty())require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",item.output.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32,"Open verified result");
+        if(item.state==DocumentState::Running)return;
+        if(!item.output.empty())require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",item.output.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32,"Open verified result");
+        else if(item.state==DocumentState::Failed||item.state==DocumentState::Cancelled)showDetails(index);
         else if(!item.error.empty()||!item.context.empty())showDetails(index);
     }
     std::wstring detailsText(int index) const {
@@ -642,7 +803,7 @@ struct App {
     static EquationNumbering advancedNumbering(HWND dialog) {
         EquationNumbering settings;settings.custom=IsDlgButtonChecked(dialog,221)==BST_CHECKED;
         auto integerValue=[&](int id){const auto value=settingNumber(windowText(GetDlgItem(dialog,id)),1,999999);require(value==std::floor(value),"Integer number required");return static_cast<long>(value);};
-        settings.start=integerValue(232);settings.chapter=integerValue(230);settings.section=integerValue(231);
+        if(GetDlgItem(dialog,232)){settings.start=integerValue(232);settings.chapter=integerValue(230);settings.section=integerValue(231);}
         if(IsDlgButtonChecked(dialog,221)==BST_CHECKED)settings.format=windowText(GetDlgItem(dialog,229));
         else{
             const wchar_t styles[]=L"1aAiI";const auto separator=windowText(GetDlgItem(dialog,228));
@@ -657,19 +818,18 @@ struct App {
         }
         numberParts(settings,settings.start);return settings;
     }
-    static void refreshAdvanced(HWND dialog) {
+    static void refreshAdvanced(HWND dialog,bool rebuild) {
         auto app=reinterpret_cast<App*>(GetWindowLongPtrW(dialog,DWLP_USER));
+        if(app->reverseMode)return;
         const bool custom=IsDlgButtonChecked(dialog,221)==BST_CHECKED;
         for(int id:{222,223,224,225,226,227,228})EnableWindow(GetDlgItem(dialog,id),!custom);
         EnableWindow(GetDlgItem(dialog,229),custom);
-        for(int row=0;row<2;++row){const auto mode=SendDlgItemMessageW(dialog,201+row,CB_GETCURSEL,0,0);EnableWindow(GetDlgItem(dialog,203+row),mode>=4);SetDlgItemTextW(dialog,205+row,mode==6?L"倍":L"磅");}
+        if(!rebuild)for(int row=0;row<2;++row){const auto mode=SendDlgItemMessageW(dialog,201+row,CB_GETCURSEL,0,0);EnableWindow(GetDlgItem(dialog,203+row),mode>=4);SetDlgItemTextW(dialog,205+row,mode==6?L"倍":L"磅");}
         try{
             const auto settings=advancedNumbering(dialog);const auto parts=numberParts(settings,settings.start);
             SetDlgItemTextW(dialog,233,(L"预览："+parts.before+parts.digits+parts.after).c_str());
             if(!custom)SetDlgItemTextW(dialog,229,settings.format.c_str());
         }catch(const std::exception&){SetDlgItemTextW(dialog,233,L"预览：请检查编号格式或数值");}
-        EnableWindow(GetDlgItem(dialog,246),!app->reverseMode);
-        if(app->reverseMode)for(int id:{201,202,203,204,220,221,222,223,224,225,226,227,228,229,230,231,232})EnableWindow(GetDlgItem(dialog,id),FALSE);
     }
     // 高缩放或较小工作区时滚动整个设置窗口，保留系统字号和键盘访问。
     static void scrollAdvanced(HWND dialog,int bar,int position) {
@@ -683,11 +843,30 @@ struct App {
         RECT rect{},client{};GetWindowRect(child,&rect);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&rect),2);GetClientRect(dialog,&client);
         for(const int bar:{SB_HORZ,SB_VERT}){SCROLLINFO info{sizeof(info),SIF_POS};if(!GetScrollInfo(dialog,bar,&info))continue;const int start=bar==SB_HORZ?rect.left:rect.top,end=bar==SB_HORZ?rect.right:rect.bottom,limit=bar==SB_HORZ?client.right:client.bottom;scrollAdvanced(dialog,bar,info.nPos+(start<0?start:end>limit?end-limit:0));}
     }
-    static INT_PTR CALLBACK advancedProc(HWND dialog,UINT message,WPARAM wparam,LPARAM lparam) {
+    static NumberFormatEditor readNumberEditor(HWND dialog) {
+        auto choice=[&](int id){return static_cast<int>(SendDlgItemMessageW(dialog,id,CB_GETCURSEL,0,0));};
+        return {advancedNumbering(dialog),IsDlgButtonChecked(dialog,222)==BST_CHECKED,IsDlgButtonChecked(dialog,223)==BST_CHECKED,
+                choice(224),choice(225),choice(226),choice(227),windowText(GetDlgItem(dialog,228))};
+    }
+    static void writeNumberEditor(HWND dialog,const NumberFormatEditor& editor) {
+        CheckRadioButton(dialog,220,221,editor.values.custom?221:220);
+        CheckDlgButton(dialog,222,editor.chapterNumber?BST_CHECKED:BST_UNCHECKED);
+        CheckDlgButton(dialog,223,editor.sectionNumber?BST_CHECKED:BST_UNCHECKED);
+        SendDlgItemMessageW(dialog,224,CB_SETCURSEL,editor.chapterStyle,0);
+        SendDlgItemMessageW(dialog,225,CB_SETCURSEL,editor.sectionStyle,0);
+        SendDlgItemMessageW(dialog,226,CB_SETCURSEL,editor.equationStyle,0);
+        SendDlgItemMessageW(dialog,227,CB_SETCURSEL,editor.numberEnclosure,0);
+        SetDlgItemTextW(dialog,228,editor.numberSeparator.c_str());
+        SetDlgItemTextW(dialog,229,editor.values.format.c_str());
+    }
+    template<bool rebuild> static INT_PTR CALLBACK advancedProc(HWND dialog,UINT message,WPARAM wparam,LPARAM lparam) {
         auto app=reinterpret_cast<App*>(GetWindowLongPtrW(dialog,DWLP_USER));
         if(message==WM_INITDIALOG){
-            app=reinterpret_cast<App*>(lparam);SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(app));SetWindowTextW(dialog,L"高级设置");
-            RECT outer{0,0,app->px(792),app->px(562)},parent{};AdjustWindowRectExForDpi(&outer,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME,FALSE,WS_EX_DLGMODALFRAME,app->dpi);GetWindowRect(app->window,&parent);
+            app=reinterpret_cast<App*>(lparam);SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(app));SetWindowTextW(dialog,rebuild?L"编号处理高级设置":L"高级设置");
+            const bool exporting=app->reverseMode;
+            const int dialogWidth=rebuild||exporting?440:792;
+            const int buttons=exporting?208:rebuild?318:518;
+            RECT outer{0,0,app->px(dialogWidth),app->px(buttons+(rebuild?48:44))},parent{};AdjustWindowRectExForDpi(&outer,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME,FALSE,WS_EX_DLGMODALFRAME,app->dpi);GetWindowRect(app->window,&parent);
             MONITORINFO monitor{sizeof(monitor)};require(GetMonitorInfoW(MonitorFromWindow(app->window,MONITOR_DEFAULTTONEAREST),&monitor)!=FALSE,"Advanced settings monitor work area");
             const int availableWidth=monitor.rcWork.right-monitor.rcWork.left-16,availableHeight=monitor.rcWork.bottom-monitor.rcWork.top-16;
             const int width=std::min(static_cast<int>(outer.right-outer.left),availableWidth),height=std::min(static_cast<int>(outer.bottom-outer.top),availableHeight);
@@ -706,53 +885,65 @@ struct App {
                 else if(!wcscmp(type,L"EDIT")){SetWindowSubclass(child,paintInput,1,reinterpret_cast<DWORD_PTR>(app));SetWindowPos(child,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);}
                 else if(!wcscmp(type,L"STATIC"))SetWindowSubclass(child,paintLabel,1,reinterpret_cast<DWORD_PTR>(app));
                 if(!wcscmp(type,L"BUTTON"))SetWindowSubclass(child,paintControl,1,reinterpret_cast<DWORD_PTR>(app));return child;};
-            add(200,L"STATIC",L"公式行距",0,24,16,392,24);
-            for(int row=0;row<2;++row){
-                const auto& spacing=row?app->displaySpacing:app->inlineSpacing;
-                add(210+row,L"STATIC",row?L"行外公式":L"行内公式",0,24,48+row*40,76,34);
-                auto mode=add(201+row,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,104,48+row*40,172,220);
-                for(const auto* label:{L"跟随原文",L"单倍行距",L"1.5 倍行距",L"2 倍行距",L"固定值",L"最小值",L"多倍行距"})SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-                SendMessageW(mode,CB_SETCURSEL,spacing.mode,0);wchar_t amount[40]{};swprintf_s(amount,L"%.6g",spacing.value);add(203+row,L"EDIT",amount,WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,288,48+row*40,80,34);
-                add(205+row,L"STATIC",L"磅",0,380,48+row*40,36,34);
+            if constexpr(!rebuild) if(!exporting){
+                add(200,L"STATIC",L"公式行距",0,24,16,392,24);
+                for(int row=0;row<2;++row){
+                    const auto& spacing=row?app->displaySpacing:app->inlineSpacing;
+                    add(210+row,L"STATIC",row?L"行外公式":L"行内公式",0,24,48+row*40,76,34);
+                    auto mode=add(201+row,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,104,48+row*40,172,220);
+                    for(const auto* label:{L"跟随原文",L"单倍行距",L"1.5 倍行距",L"2 倍行距",L"固定值",L"最小值",L"多倍行距"})SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
+                    SendMessageW(mode,CB_SETCURSEL,spacing.mode,0);wchar_t amount[40]{};swprintf_s(amount,L"%.6g",spacing.value);add(203+row,L"EDIT",amount,WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,288,48+row*40,80,34);
+                    add(205+row,L"STATIC",L"磅",0,380,48+row*40,36,34);
+                }
+                add(208,L"STATIC",L"行内行距作用于整段；默认跟随原文。",0,24,128,392,24);
+                add(237,L"STATIC",L"行外右编号",0,24,164,392,24);
+                add(212,L"STATIC",L"手动指定章、节和起始序号。",0,24,190,392,24);
             }
-            add(208,L"STATIC",L"行内行距作用于整段；默认跟随原文。",0,24,128,392,24);
-            add(237,L"STATIC",L"行外右编号",0,24,164,392,24);
-            add(212,L"STATIC",L"手动指定章、节和起始序号。",0,24,190,392,24);
-            add(220,L"BUTTON",L"简单格式",BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,24,218,100,28);
-            add(221,L"BUTTON",L"自定义格式",BS_AUTORADIOBUTTON|WS_TABSTOP,140,218,120,28);
-            CheckRadioButton(dialog,220,221,app->numbering.custom?221:220);
-            const wchar_t* styleLabels[]={L"1, 2, 3…",L"a, b, c…",L"A, B, C…",L"i, ii, iii…",L"I, II, III…"};
-            for(int row=0;row<3;++row){
-                const int y=254+row*38;
-                if(row<2){add(222+row,L"BUTTON",row?L"节号":L"章号",BS_AUTOCHECKBOX|WS_TABSTOP,24,y,76,34);CheckDlgButton(dialog,222+row,(row?app->sectionNumber:app->chapterNumber)?BST_CHECKED:BST_UNCHECKED);}
-                else add(213,L"STATIC",L"公式序号",0,24,y,76,34);
-                auto style=add(224+row,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,104,y,132,180);
-                for(const auto* label:styleLabels)SendMessageW(style,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-                SendMessageW(style,CB_SETCURSEL,row==0?app->chapterStyle:row==1?app->sectionStyle:app->equationStyle,0);
-                add(214+row,L"STATIC",L"起始值",0,252,y,54,34);
-                add(230+row,L"EDIT",std::to_wstring(row==0?app->numbering.chapter:row==1?app->numbering.section:app->numbering.start).c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,320,y,96,34);
+            if(!exporting){
+                const auto& editor=rebuild?app->rebuildFormat:app->conversionFormat;
+                const int top=rebuild?18:218;
+                add(220,L"BUTTON",L"简单格式",BS_AUTORADIOBUTTON|WS_GROUP|WS_TABSTOP,24,top,100,28);
+                add(221,L"BUTTON",L"自定义格式",BS_AUTORADIOBUTTON|WS_TABSTOP,140,top,120,28);
+                const wchar_t* styleLabels[]={L"1, 2, 3…",L"a, b, c…",L"A, B, C…",L"i, ii, iii…",L"I, II, III…"};
+                for(int row=0;row<3;++row){
+                    const int y=top+36+row*38;
+                    if(row<2)add(222+row,L"BUTTON",row?L"节号":L"章号",BS_AUTOCHECKBOX|WS_TABSTOP,24,y,76,34);
+                    else add(213,L"STATIC",L"公式序号",0,24,y,76,34);
+                    auto style=add(224+row,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,104,y,rebuild?312:132,180);
+                    for(const auto* label:styleLabels)SendMessageW(style,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
+                    if(!rebuild){
+                        add(214+row,L"STATIC",L"起始值",0,252,y,54,34);
+                        add(230+row,L"EDIT",std::to_wstring(row==0?editor.values.chapter:row==1?editor.values.section:editor.values.start).c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,320,y,96,34);
+                    }
+                }
+                add(217,L"STATIC",L"括号",0,24,top+150,76,34);auto enclosure=add(227,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,104,top+150,132,180);
+                for(const auto* label:{L"( )",L"[ ]",L"{ }",L"< >",L"（ ）",L"无"})SendMessageW(enclosure,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
+                add(218,L"STATIC",L"分隔符",0,252,top+150,54,34);add(228,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,320,top+150,96,34);
+                add(219,L"STATIC",L"格式",0,24,top+192,76,34);add(229,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,104,top+192,312,34);
+                SendDlgItemMessageW(dialog,229,EM_SETLIMITTEXT,128,0);
+                add(236,L"STATIC",L"#C1 章 · #S1 节 · #E1 序号；样式 1 a A i I",0,24,top+228,392,22);
+                add(233,L"STATIC",L"",SS_ENDELLIPSIS,24,top+256,392,34);
+                writeNumberEditor(dialog,editor);
             }
-            add(217,L"STATIC",L"括号",0,24,368,76,34);auto enclosure=add(227,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,104,368,132,180);
-            for(const auto* label:{L"( )",L"[ ]",L"{ }",L"< >",L"（ ）",L"无"})SendMessageW(enclosure,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));SendMessageW(enclosure,CB_SETCURSEL,app->numberEnclosure,0);
-            add(218,L"STATIC",L"分隔符",0,252,368,54,34);add(228,L"EDIT",app->numberSeparator.c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,320,368,96,34);
-            add(219,L"STATIC",L"格式",0,24,410,76,34);add(229,L"EDIT",app->numbering.format.c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,104,410,312,34);
-            SendDlgItemMessageW(dialog,229,EM_SETLIMITTEXT,128,0);
-            add(236,L"STATIC",L"#C1 章 · #S1 节 · #E1 序号；样式 1 a A i I",0,24,446,392,22);
-            add(233,L"STATIC",L"",SS_ENDELLIPSIS,24,474,392,34);
-            // 原生公式开关与位置选择分开；仅在确定后提交到本次会话。
-            add(247,L"STATIC",L"转换内容",0,464,16,304,24);
-            add(246,L"BUTTON",L"转换 Word 原生公式（OMML）",BS_AUTOCHECKBOX|WS_TABSTOP,464,48,304,32);
-            CheckDlgButton(dialog,246,app->convertOmml?BST_CHECKED:BST_UNCHECKED);
-            add(248,L"STATIC",app->reverseMode?L"反向导出时保留 Word 原生公式。":L"关闭后保留原生公式，仅转换 LaTeX。",0,464,88,304,24);
-            add(249,L"STATIC",L"适用于正文及已启用的额外位置。",0,464,112,304,24);
-            add(238,L"STATIC",L"实验性功能",0,464,164,304,24);
-            const wchar_t* locations[]={L"表格中的公式",L"文本框中的公式",L"页眉与页脚中的公式",L"脚注与尾注中的公式"};
-            const bool selected[]={app->experimental.tables,app->experimental.textboxes,app->experimental.headers,app->experimental.notes};
-            for(int row=0;row<4;++row){add(241+row,L"BUTTON",locations[row],BS_AUTOCHECKBOX|WS_TABSTOP,464,196+row*40,304,32);CheckDlgButton(dialog,241+row,selected[row]?BST_CHECKED:BST_UNCHECKED);}
-            add(235,L"BUTTON",L"恢复默认",BS_PUSHBUTTON|WS_TABSTOP,24,518,96,32);
-            add(IDOK,L"BUTTON",L"确定",BS_DEFPUSHBUTTON|WS_TABSTOP,584,518,86,32);add(IDCANCEL,L"BUTTON",L"取消",BS_PUSHBUTTON|WS_TABSTOP,682,518,86,32);
-            if(scroll)for(int pass=0;pass<2;++pass){RECT client{};GetClientRect(dialog,&client);for(const int bar:{SB_HORZ,SB_VERT}){SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS};info.nMax=app->px(bar==SB_HORZ?768:550)-1;info.nPage=bar==SB_HORZ?client.right:client.bottom;SetScrollInfo(dialog,bar,&info,TRUE);}}
-            refreshAdvanced(dialog);return TRUE;
+            if constexpr(!rebuild) if(!exporting){
+                // 原生公式开关与位置选择分开；仅在确定后提交到本次会话。
+                add(247,L"STATIC",L"转换内容",0,464,16,304,24);
+                add(246,L"BUTTON",L"转换 Word 原生公式（OMML）",BS_AUTOCHECKBOX|WS_TABSTOP,464,48,304,32);
+                CheckDlgButton(dialog,246,app->convertOmml?BST_CHECKED:BST_UNCHECKED);
+                add(248,L"STATIC",L"关闭后保留原生公式，仅转换 LaTeX。",0,464,88,304,24);
+                add(249,L"STATIC",L"适用于正文及已启用的额外位置。",0,464,112,304,24);
+            }
+            if(!rebuild){
+                const int left=exporting?24:464,top=exporting?16:164;
+                add(238,L"STATIC",L"实验性功能",0,left,top,304,24);
+                const wchar_t* locations[]={L"表格中的公式",L"文本框中的公式",L"页眉与页脚中的公式",L"脚注与尾注中的公式"};
+                const bool selected[]={app->experimental.tables,app->experimental.textboxes,app->experimental.headers,app->experimental.notes};
+                for(int row=0;row<4;++row){add(241+row,L"BUTTON",locations[row],BS_AUTOCHECKBOX|WS_TABSTOP,left,top+32+row*40,304,32);CheckDlgButton(dialog,241+row,selected[row]?BST_CHECKED:BST_UNCHECKED);}
+            }
+            add(235,L"BUTTON",L"恢复默认",BS_PUSHBUTTON|WS_TABSTOP,24,buttons,96,32);
+            add(IDOK,L"BUTTON",L"确定",BS_DEFPUSHBUTTON|WS_TABSTOP,dialogWidth-206,buttons,86,32);add(IDCANCEL,L"BUTTON",L"取消",BS_PUSHBUTTON|WS_TABSTOP,dialogWidth-110,buttons,86,32);
+            if(scroll)for(int pass=0;pass<2;++pass){RECT client{};GetClientRect(dialog,&client);for(const int bar:{SB_HORZ,SB_VERT}){SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS};info.nMax=app->px(bar==SB_HORZ?dialogWidth-24:buttons+32)-1;info.nPage=bar==SB_HORZ?client.right:client.bottom;SetScrollInfo(dialog,bar,&info,TRUE);}}
+            refreshAdvanced(dialog,rebuild);return TRUE;
         }
         if(message==WM_ERASEBKGND){RECT rect{};GetClientRect(dialog,&rect);FillRect(reinterpret_cast<HDC>(wparam),&rect,app->white);return TRUE;}
         if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT){auto dc=reinterpret_cast<HDC>(wparam);SetTextColor(dc,IsWindowEnabled(reinterpret_cast<HWND>(lparam))?RGB(48,65,79):DisabledTextColor);SetBkColor(dc,RGB(255,255,255));return reinterpret_cast<INT_PTR>(app->white);}
@@ -764,42 +955,52 @@ struct App {
         if(message==WM_COMMAND){const int id=LOWORD(wparam);
             if(!GetDlgItem(dialog,IDOK))return TRUE;
             const auto notification=HIWORD(wparam);if(lparam&&(notification==BN_SETFOCUS||notification==CBN_SETFOCUS||notification==EN_SETFOCUS))revealAdvancedControl(dialog,reinterpret_cast<HWND>(lparam));
-            if(id==IDCANCEL){EndDialog(dialog,0);return TRUE;}
-            if(id==235){
-                for(int option=241;option<=244;++option)CheckDlgButton(dialog,option,BST_UNCHECKED);
-                // 恢复默认仍在确定后关闭首页快速开关，取消不提交修改。
-                SetPropW(dialog,L"ResetFastConversion",reinterpret_cast<HANDLE>(1));
-                if(app->reverseMode){refreshAdvanced(dialog);return TRUE;}
-                CheckDlgButton(dialog,246,BST_CHECKED);
-                for(int mode:{201,202,224,225,226,227})SendDlgItemMessageW(dialog,mode,CB_SETCURSEL,0,0);
-                for(int value:{203,204})SetDlgItemTextW(dialog,value,L"20");for(int value:{230,231,232})SetDlgItemTextW(dialog,value,L"1");
-                CheckRadioButton(dialog,220,221,220);CheckDlgButton(dialog,222,BST_UNCHECKED);CheckDlgButton(dialog,223,BST_UNCHECKED);SetDlgItemTextW(dialog,228,L".");refreshAdvanced(dialog);return TRUE;}
-            if(id==IDOK){
+            if(id==IDCANCEL&&notification==BN_CLICKED){EndDialog(dialog,0);return TRUE;}
+            if(id==235&&notification==BN_CLICKED){
+                if(!rebuild){
+                    for(int option=241;option<=244;++option)CheckDlgButton(dialog,option,BST_UNCHECKED);
+                    SetPropW(dialog,L"ResetFastConversion",reinterpret_cast<HANDLE>(1));
+                    if(app->reverseMode){refreshAdvanced(dialog,rebuild);return TRUE;}
+                    CheckDlgButton(dialog,246,BST_CHECKED);
+                    for(int mode:{201,202})SendDlgItemMessageW(dialog,mode,CB_SETCURSEL,0,0);
+                    for(int value:{203,204})SetDlgItemTextW(dialog,value,L"20");
+                    for(int value:{230,231,232})SetDlgItemTextW(dialog,value,L"1");
+                }
+                writeNumberEditor(dialog,defaultNumberEditor(rebuild));refreshAdvanced(dialog,rebuild);return TRUE;}
+            if(id==IDOK&&notification==BN_CLICKED){
                 try{
+                    if(rebuild){
+                        app->rebuildFormat=readNumberEditor(dialog);
+                        app->set(RebuildPreview,app->rebuildPreviewText());
+                        EndDialog(dialog,IDOK);return TRUE;
+                    }
                     ExperimentalOptions options{IsDlgButtonChecked(dialog,241)==BST_CHECKED,IsDlgButtonChecked(dialog,242)==BST_CHECKED,IsDlgButtonChecked(dialog,243)==BST_CHECKED,IsDlgButtonChecked(dialog,244)==BST_CHECKED};
                     const auto mode=GetPropW(dialog,L"ResetFastConversion")?ConversionMode::Standard:app->conversionMode;
                     if(app->reverseMode){app->experimental=options;app->setConversionMode(mode);EndDialog(dialog,IDOK);return TRUE;}
                     EquationSpacing spacing[2];for(int row=0;row<2;++row){auto& value=spacing[row];value.mode=static_cast<int>(SendDlgItemMessageW(dialog,201+row,CB_GETCURSEL,0,0));if(value.mode>=4)value.value=settingNumber(windowText(GetDlgItem(dialog,203+row)),value.mode==6?0.5:1,value.mode==6?10:999);}
-                    const auto numbers=advancedNumbering(dialog);app->inlineSpacing=spacing[0];app->displaySpacing=spacing[1];app->numbering=numbers;
-                    app->numbering.custom=IsDlgButtonChecked(dialog,221)==BST_CHECKED;app->chapterNumber=IsDlgButtonChecked(dialog,222)==BST_CHECKED;app->sectionNumber=IsDlgButtonChecked(dialog,223)==BST_CHECKED;
-                    app->chapterStyle=static_cast<int>(SendDlgItemMessageW(dialog,224,CB_GETCURSEL,0,0));app->sectionStyle=static_cast<int>(SendDlgItemMessageW(dialog,225,CB_GETCURSEL,0,0));app->equationStyle=static_cast<int>(SendDlgItemMessageW(dialog,226,CB_GETCURSEL,0,0));app->numberEnclosure=static_cast<int>(SendDlgItemMessageW(dialog,227,CB_GETCURSEL,0,0));app->numberSeparator=windowText(GetDlgItem(dialog,228));
+                    app->conversionFormat=readNumberEditor(dialog);app->inlineSpacing=spacing[0];app->displaySpacing=spacing[1];
                     app->experimental=options;app->convertOmml=IsDlgButtonChecked(dialog,246)==BST_CHECKED;app->setConversionMode(mode);
                     EndDialog(dialog,IDOK);
-                }catch(const std::exception&){MessageBoxW(dialog,L"请检查设置：固定/最小行距为 1–999 磅，多倍为 0.5–10 倍；编号数值为 1–999999 的整数，格式必须包含且仅包含一个 #E 序号。",L"设置有误",MB_OK|MB_ICONWARNING);}return TRUE;
+                }catch(const std::exception&){MessageBoxW(dialog,rebuild?L"编号格式须包含一个公式序号，例如 #E1。":L"请检查设置：固定/最小行距为 1–999 磅，多倍为 0.5–10 倍；编号数值为 1–999999 的整数，格式必须包含且仅包含一个 #E 序号。",L"设置有误",MB_OK|MB_ICONWARNING);}return TRUE;
             }
-            if(HIWORD(wparam)==CBN_SELCHANGE||HIWORD(wparam)==BN_CLICKED||(HIWORD(wparam)==EN_CHANGE&&id!=229))refreshAdvanced(dialog);
-            else if(id==229&&HIWORD(wparam)==EN_CHANGE&&IsDlgButtonChecked(dialog,221)==BST_CHECKED)refreshAdvanced(dialog);
+            if(HIWORD(wparam)==CBN_SELCHANGE||HIWORD(wparam)==BN_CLICKED||(HIWORD(wparam)==EN_CHANGE&&id!=229))refreshAdvanced(dialog,rebuild);
+            else if(id==229&&HIWORD(wparam)==EN_CHANGE&&IsDlgButtonChecked(dialog,221)==BST_CHECKED)refreshAdvanced(dialog,rebuild);
         }
         if(message==WM_CLOSE){EndDialog(dialog,0);return TRUE;}return FALSE;
     }
-    void advancedSettings() {
+    void advancedSettings(bool rebuild) {
         struct DialogTemplate { DLGTEMPLATE dialog; WORD menu{},windowClass{},title{}; } layout{};
         layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;layout.dialog.cx=260;layout.dialog.cy=140;
-        require(DialogBoxIndirectParamW(instance,&layout.dialog,window,advancedProc,reinterpret_cast<LPARAM>(this))!=-1,"Open advanced settings");
+        require(DialogBoxIndirectParamW(instance,&layout.dialog,window,rebuild?advancedProc<true>:advancedProc<false>,reinterpret_cast<LPARAM>(this))!=-1,"Open advanced settings");
         refresh();
     }
     GuiAcceptanceView acceptanceView() const {
         return {window,dpi,reverseMode,progressMarquee,task.empty(),run,documents,install,input,output};
+    }
+    RECT inputTextRect(RECT rect) const {
+        // 按当前 DPI 的实际字体行高居中，给下划线和字母下伸部留出完整的一行。
+        const LONG padding=std::max(0L,(rect.bottom-rect.top-inputLineHeight)/2);
+        InflateRect(&rect,-std::min<LONG>(px(10),(rect.right-rect.left)/2),-padding);return rect;
     }
     static LRESULT CALLBACK paintInput(HWND child,UINT message,WPARAM wparam,LPARAM lparam,UINT_PTR,DWORD_PTR data) {
         auto app=reinterpret_cast<App*>(data);
@@ -812,11 +1013,11 @@ struct App {
         if(message==WM_ENABLE){const auto result=DefSubclassProc(child,message,wparam,lparam);RedrawWindow(child,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_UPDATENOW);return result;}
         if(message==WM_NCCALCSIZE){
             auto rect=wparam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]:reinterpret_cast<RECT*>(lparam);
-            rect->left+=app->px(10);rect->right-=app->px(10);rect->top+=app->px(8);rect->bottom-=app->px(8);return 0;
+            *rect=app->inputTextRect(*rect);return 0;
         }
         if(message==WM_NCPAINT){
             HDC dc=GetWindowDC(child);RECT rect{};GetWindowRect(child,&rect);OffsetRect(&rect,-rect.left,-rect.top);
-            ExcludeClipRect(dc,app->px(10),app->px(8),rect.right-app->px(10),rect.bottom-app->px(8));
+            const auto text=app->inputTextRect(rect);ExcludeClipRect(dc,text.left,text.top,text.right,text.bottom);
             FillRect(dc,&rect,app->white);
             // 字号输入与箭头共用一个外轮廓，接缝处不画第二条边框。
             if(GetDlgCtrlID(child)==SizeBox)rect.right+=app->px(6);
@@ -856,10 +1057,79 @@ struct App {
         }
         return DefSubclassProc(child,message,wparam,lparam);
     }
+    int switchThumbInset() const {return px(1)+px(9);}
+    void drawSwitch(HDC dc,const RECT& rect,HWND child,bool enabled,SliderMotion& motion) {
+        motion.advance(child);
+        const int radius=px(9),inset=switchThumbInset(),width=rect.right-rect.left,cy=rect.bottom/2;
+        if(width<=2*inset||rect.bottom<2*radius)return;
+        const int cx=inset+static_cast<int>(std::lround((width-2*inset)*motion.position));
+        const int margin=inset-radius;
+        RECT rail{margin,cy-px(8),width-margin,cy+px(8)};
+        rounded(dc,rail,enabled?RGB(225,231,235):RGB(237,241,243),enabled?RGB(156,171,180):RGB(219,226,230),8);
+        if(motion.position>0){
+            RECT fill=rail;fill.right=cx+radius;
+            const auto teal=!enabled?RGB(183,201,204):pressedControl==child||hotControl==child?RGB(13,128,131):RGB(19,155,158);
+            rounded(dc,fill,teal,teal,8);
+        }
+        const int dot=px(2);
+        for(int stop:{inset,width-inset}){
+            RECT mark{stop-dot,cy-dot,stop+dot,cy+dot};
+            const auto color=!enabled?DisabledTextColor:stop<=cx?RGB(166,223,221):RGB(111,131,143);
+            rounded(dc,mark,color,color,2);
+        }
+        {
+            Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            Gdiplus::RectF thumb(static_cast<float>(cx-radius),static_cast<float>(cy-radius),2.f*radius,2.f*radius);
+            Gdiplus::SolidBrush shadow(Gdiplus::Color(38,41,67,72)),surface(enabled?Gdiplus::Color(255,255,255,255):Gdiplus::Color(255,247,249,250));
+            Gdiplus::Pen edge(Gdiplus::Color(enabled?100:55,111,132,140),1.f);
+            graphics.FillEllipse(&shadow,thumb.X,thumb.Y+px(1),thumb.Width,thumb.Height);
+            graphics.FillEllipse(&surface,thumb);graphics.DrawEllipse(&edge,thumb);
+        }
+        if(GetFocus()==child&&!(SendMessageW(child,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS))
+            rounded(dc,rect,CLR_INVALID,RGB(8,84,90),13);
+    }
     static LRESULT CALLBACK paintControl(HWND child,UINT message,WPARAM wparam,LPARAM lparam,UINT_PTR,DWORD_PTR data) {
         auto app=reinterpret_cast<App*>(data);const int id=GetDlgCtrlID(child);
+        const bool toggle=id==KeepRightNumbers;
         const bool dropdown=id==ModeBox||id==FollowSize||id==AddNumbers||(GetParent(child)!=app->window&&(id==201||id==202||(id>=224&&id<=227)));
-        const bool choice=id==FastConversion||id==Bracket||id==Dollar||id==OriginalDirectory||id==CustomDirectory||(GetParent(child)!=app->window&&((id>=220&&id<=223)||(id>=241&&id<=244)||id==246));
+        const bool framedChoice=id==Bracket||id==Dollar||id==RebuildOnly||id==SmartNumbering;
+        const bool choice=id==FastConversion||framedChoice||id==OriginalDirectory||id==CustomDirectory||toggle||(GetParent(child)!=app->window&&((id>=220&&id<=223)||(id>=241&&id<=244)||id==246));
+        if(toggle){
+            if(message==TBM_SETPOS){
+                const auto result=DefSubclassProc(child,message,wparam,lparam);app->syncKeepNumbersSwitch();return result;
+            }
+            if(message==WM_GETDLGCODE&&wparam==VK_SPACE)return DefSubclassProc(child,message,wparam,lparam)|DLGC_WANTMESSAGE;
+            if(message==WM_CAPTURECHANGED){app->switchDragging=false;app->syncKeepNumbersSwitch();}
+            if(IsWindowEnabled(child)){
+                const int x=static_cast<short>(LOWORD(lparam));
+                if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK){
+                    SetFocus(child);SetCapture(child);app->pressedControl=child;app->switchPressX=x;app->switchDragging=false;
+                    InvalidateRect(child,nullptr,FALSE);return 0;
+                }
+                if(GetCapture()==child&&(message==WM_MOUSEMOVE||message==WM_LBUTTONUP)){
+                    RECT bounds{};GetClientRect(child,&bounds);
+                    app->switchDragging|=std::abs(x-app->switchPressX)>=GetSystemMetricsForDpi(SM_CXDRAG,app->dpi);
+                    if(message==WM_LBUTTONUP){
+                        const POINT point{x,static_cast<short>(HIWORD(lparam))};
+                        if(app->switchDragging||PtInRect(&bounds,point)){
+                            const bool on=app->switchDragging?x>=bounds.right/2:!app->switchOn(id);
+                            SendMessageW(child,TBM_SETPOS,TRUE,on);
+                        }
+                        ReleaseCapture();
+                    }else if(app->switchDragging){
+                        // 拖动只移动滑块，松手时才提交最终的开关状态。
+                        const int inset=app->switchThumbInset();
+                        const float position=static_cast<float>(x-inset)/std::max(1L,bounds.right-2*inset);
+                        app->keepNumbersMotion.follow(child,std::clamp(position,0.f,1.f));
+                    }
+                    return 0;
+                }
+                if(message==WM_KEYDOWN&&wparam==VK_SPACE){
+                    if(!(lparam&(1L<<30)))SendMessageW(child,TBM_SETPOS,TRUE,!app->switchOn(id));
+                    return 0;
+                }
+            }
+        }
         if(id==FastConversion&&IsWindowEnabled(child)){
             // 三等分点击与拖动直接选择档位；系统 Trackbar 继续处理键盘和可访问操作。
             if(message==WM_LBUTTONDOWN||(message==WM_MOUSEMOVE&&GetCapture()==child)){
@@ -875,7 +1145,7 @@ struct App {
         if(message==WM_MOUSEMOVE){RECT rect{};GetClientRect(child,&rect);const int half=HIWORD(lparam)<rect.bottom/2?0:1;
             if(app->hotControl!=child||app->hotHalf!=half){app->hotControl=child;app->hotHalf=half;InvalidateRect(child,nullptr,FALSE);}
             // 开发预览固定合成鼠标状态，避免隐藏窗口的实际指针位置清除截图状态。
-            if(app->acceptance.mode==L"preview"&&!dropdown&&id!=SizeSpin&&id!=FastHelp)return 0;
+            if(app->acceptance.mode==L"preview"&&!dropdown&&id!=SizeSpin&&id!=FastHelp&&id!=NumberModeHelp)return 0;
             TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,child,0};TrackMouseEvent(&track);}
         if(message==WM_MOUSELEAVE){if(app->hotControl==child)app->hotControl=nullptr;InvalidateRect(child,nullptr,FALSE);}
         if(message==WM_LBUTTONDOWN){app->pressedControl=child;InvalidateRect(child,nullptr,FALSE);}
@@ -891,7 +1161,9 @@ struct App {
         if(id==Progress&&message==PBM_SETMARQUEE){const auto result=DefSubclassProc(child,message,wparam,lparam);
             if(wparam)SetTimer(child,91,40,nullptr);else KillTimer(child,91);InvalidateRect(child,nullptr,FALSE);return result;}
         if(id==Progress&&message==WM_TIMER&&wparam==91){InvalidateRect(child,nullptr,FALSE);return 0;}
-        if(id==FastConversion&&message==WM_TIMER&&wparam==92){app->updateFastTransition(child);InvalidateRect(child,nullptr,FALSE);return 0;}
+        if((id==FastConversion||toggle)&&message==WM_TIMER&&wparam==92){
+            (id==FastConversion?app->modeMotion:app->keepNumbersMotion).advance(child);InvalidateRect(child,nullptr,FALSE);return 0;
+        }
         if((dropdown||id==SizeSpin||id==Progress||choice)&&message==WM_ERASEBKGND)return 1;
         if((dropdown||id==SizeSpin||id==Progress||choice)&&(message==WM_PAINT||message==WM_PRINTCLIENT)){
             PAINTSTRUCT painting{};HDC target=message==WM_PAINT?BeginPaint(child,&painting):reinterpret_cast<HDC>(wparam);RECT rect{};GetClientRect(child,&rect);
@@ -912,20 +1184,22 @@ struct App {
                 app->chevron(dc,rect.right-app->px(18),rect.bottom/2,false,enabled?RGB(67,85,98):DisabledTextColor);
             }else if(id==FastConversion){
                 // 三段标签始终可见；滑块表示当前档位，焦点独立显示。
-                app->updateFastTransition(child);
+                app->modeMotion.advance(child);
                 app->rounded(dc,rect,RGB(241,245,247),RGB(213,222,228),7);
                 const int inset=app->px(3);const float segment=static_cast<float>(rect.right-2*inset)/3.0f;
-                RECT thumb{inset+static_cast<LONG>(segment*app->fastPosition),inset,0,rect.bottom-inset};thumb.right=thumb.left+static_cast<LONG>(segment);
+                RECT thumb{inset+static_cast<LONG>(segment*app->modeMotion.position),inset,0,rect.bottom-inset};thumb.right=thumb.left+static_cast<LONG>(segment);
                 app->rounded(dc,thumb,enabled?RGB(255,255,255):RGB(232,238,242),enabled?RGB(150,196,199):RGB(213,222,228),5);
                 for(int mode=0;mode<3;++mode){RECT label{static_cast<LONG>(rect.right*mode/3),0,static_cast<LONG>(rect.right*(mode+1)/3),rect.bottom};
                     const auto color=!enabled?DisabledTextColor:mode==static_cast<int>(app->conversionMode)?RGB(8,116,122):MutedTextColor;
                     app->drawText(dc,label,conversionModeLabel(static_cast<ConversionMode>(mode)),color,app->bodyText.Get(),true);}
                 if(GetFocus()==child&&!(SendMessageW(child,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS)){RECT focus=rect;InflateRect(&focus,-app->px(1),-app->px(1));app->rounded(dc,focus,CLR_INVALID,RGB(8,84,90),6);}
+            }else if(toggle){
+                app->drawSwitch(dc,rect,child,enabled,app->keepNumbersMotion);
             }else if(choice){
                 const bool selected=SendMessageW(child,BM_GETCHECK,0,0)==BST_CHECKED;
-                const bool delimiter=id==Bracket||id==Dollar,checkbox=(GetWindowLongPtrW(child,GWL_STYLE)&BS_TYPEMASK)==BS_AUTOCHECKBOX;
-                if(delimiter)app->rounded(dc,rect,selected&&enabled?RGB(239,249,249):RGB(255,255,255),selected&&enabled?RGB(151,196,200):RGB(207,216,224),6);
-                const auto color=enabled?RGB(13,128,131):DisabledTextColor;const int offset=delimiter?10:2;
+                const bool checkbox=(GetWindowLongPtrW(child,GWL_STYLE)&BS_TYPEMASK)==BS_AUTOCHECKBOX;
+                if(framedChoice)app->rounded(dc,rect,selected&&enabled?RGB(239,249,249):RGB(255,255,255),selected&&enabled?RGB(151,196,200):RGB(207,216,224),6);
+                const auto color=enabled?RGB(13,128,131):DisabledTextColor;const int offset=framedChoice?10:2;
                 {Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                     Gdiplus::Pen ring(Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color)),static_cast<float>(app->px(1)));
                     const auto x=static_cast<float>(app->px(offset)),y=static_cast<float>(rect.bottom/2-app->px(6)),size=static_cast<float>(app->px(12));
@@ -933,7 +1207,7 @@ struct App {
                     else{graphics.DrawEllipse(&ring,x,y,size,size);if(selected){Gdiplus::SolidBrush dot(Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color)));
                         const auto inset=static_cast<float>(app->px(3));graphics.FillEllipse(&dot,x+inset,y+inset,size-2*inset,size-2*inset);}}}
                 RECT text=rect;text.left+=app->px(offset+20);app->drawText(dc,text,windowText(child),enabled?RGB(48,65,79):DisabledTextColor,app->bodyText.Get());
-                if(GetFocus()==child){RECT focus=rect;InflateRect(&focus,-app->px(3),-app->px(3));if(!delimiter)focus.left=app->px(19);app->rounded(dc,focus,CLR_INVALID,RGB(13,128,131),4);}
+                if(GetFocus()==child){RECT focus=rect;InflateRect(&focus,-app->px(3),-app->px(3));if(!framedChoice)focus.left=app->px(19);app->rounded(dc,focus,CLR_INVALID,RGB(13,128,131),4);}
             }else{
                 RECT frame=rect;frame.left-=app->px(6);
                 app->rounded(dc,frame,RGB(250,252,253),GetFocus()==app->control(SizeBox)?RGB(13,128,131):RGB(207,216,224),6);
@@ -947,8 +1221,8 @@ struct App {
             if(message==WM_PAINT)EndPaint(child,&painting);return 0;
         }
         const auto result=DefSubclassProc(child,message,wparam,lparam);
-        // 系统控件更新焦点提示后重画三档外观。
-        if(id==FastConversion&&(message==WM_UPDATEUISTATE||message==WM_SETFOCUS||message==WM_KILLFOCUS)){
+        // 系统控件更新焦点提示后重画滑块外观。
+        if((id==FastConversion||toggle)&&(message==WM_UPDATEUISTATE||message==WM_SETFOCUS||message==WM_KILLFOCUS)){
             RedrawWindow(child,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);return result;
         }
         if(message==WM_ENABLE||message==WM_SETFOCUS||message==WM_KILLFOCUS||message==CB_SETEDITSEL||(choice&&message==BM_SETCHECK)||
@@ -978,7 +1252,7 @@ struct App {
             FillRect(buffer,&rect,outer?app->background:app->white);
             const bool muted=id==StyleNote||id==OutputNote||id==Existing||id==Elapsed||id==Environment||id==InlineDelimiterNote||
                 (GetParent(child)!=app->window&&(id==208||id==212||id==236||id==248||id==249));
-            auto format=id==Title?app->titleText.Get():(id==FileHeading||id==StyleHeading||id==OutputHeading||id==200||id==237||id==238||id==247)?app->headingText.Get():app->bodyText.Get();
+            auto format=id==Title?app->titleText.Get():(id==FileHeading||id==StyleHeading||id==OutputHeading||id==RebuildHeading||id==200||id==237||id==238||id==247)?app->headingText.Get():app->bodyText.Get();
             const bool preview=GetParent(child)!=app->window&&id==233;
             if(preview){app->rounded(buffer,rect,RGB(239,249,249),RGB(151,196,200),6);rect.left+=app->px(12);rect.right-=app->px(12);}
             app->drawText(buffer,rect,windowText(child),!IsWindowEnabled(child)?DisabledTextColor:preview?RGB(9,126,132):muted?MutedTextColor:RGB(31,43,55),format,false,id==Detail||id==StyleNote);
@@ -1016,17 +1290,18 @@ struct App {
             return;
         }
         const int id=static_cast<int>(draw.CtlID);const bool enabled=IsWindowEnabled(draw.hwndItem)!=0;
-        if(id==FastHelp){
+        if(id==FastHelp||id==NumberModeHelp){
             RECT icon=draw.rcItem;FillRect(draw.hDC,&icon,white);InflateRect(&icon,-px(2),-px(2));
             const bool focused=(draw.itemState&ODS_FOCUS)&&!(draw.itemState&ODS_NOFOCUSRECT),active=hotControl==draw.hwndItem||focused;
             const auto ink=active?RGB(13,128,131):RGB(104,120,133);
             rounded(draw.hDC,icon,active?RGB(239,249,249):RGB(255,255,255),ink,6);
             drawText(draw.hDC,draw.rcItem,L"?",ink,helpText.Get(),true);return;
         }
-        const bool mode=id==Forward||id==Reverse,selected=(id==Forward&&!reverseMode)||(id==Reverse&&reverseMode),primary=id==Start||(id==IDOK&&GetParent(draw.hwndItem)!=window);
+        const bool mainAction=id==RebuildNumbers||id==Start;
+        const bool mode=id==Forward||id==Reverse,selected=(id==Forward&&!reverseMode)||(id==Reverse&&reverseMode),primary=mainAction||(id==IDOK&&GetParent(draw.hwndItem)!=window);
         const bool pressed=(draw.itemState&ODS_SELECTED)!=0,hot=hotControl==draw.hwndItem&&enabled;
         RECT r=draw.rcItem;HDC dc=CreateCompatibleDC(draw.hDC);HBITMAP bitmap=CreateCompatibleBitmap(draw.hDC,r.right,r.bottom);auto old=SelectObject(dc,bitmap);
-        FillRect(dc,&r,(id==Forward||id==Reverse||id==Start||id==Stop)?background:white);
+        FillRect(dc,&r,(mode||mainAction||id==Stop)?background:white);
         COLORREF top,bottom,border,textColor;
         if(!enabled){top=bottom=RGB(234,239,242);border=RGB(222,229,234);textColor=DisabledTextColor;}
         else if(primary){top=pressed?RGB(10,113,118):hot?RGB(24,169,174):RGB(20,157,162);bottom=pressed?RGB(8,102,108):hot?RGB(10,139,145):RGB(8,126,133);
@@ -1049,10 +1324,11 @@ struct App {
         HDC dc=CreateCompatibleDC(target);HBITMAP bitmap=CreateCompatibleBitmap(target,std::max(client.right,1L),std::max(client.bottom,1L));auto oldBitmap=SelectObject(dc,bitmap);
         FillRect(dc,&client,background);const int width=MulDiv(client.right,96,static_cast<int>(dpi)),height=MulDiv(client.bottom,96,static_cast<int>(dpi)),middle=width*56/100;
         auto card=[&](int x,int y,int w,int h){RECT rect{px(x),px(y),px(x+w),px(y+h)};rounded(dc,rect,RGB(255,255,255),RGB(221,228,233),9);};
-        card(16,76,middle-24,height-156);card(middle+8,76,width-middle-24,height-156);
+        card(16,76,middle-24,height-156);card(middle+8,76,width-middle-24,reverseMode?338:height-156);
         RECT toggle{px(width-318),px(13),px(width-14),px(51)};rounded(dc,toggle,RGB(237,242,245),RGB(222,229,235),7);
         auto line=[&](int x,int y,int x2,int y2){HPEN pen=CreatePen(PS_SOLID,1,RGB(224,231,236));auto old=SelectObject(dc,pen);MoveToEx(dc,px(x),px(y),nullptr);LineTo(dc,px(x2),px(y2));SelectObject(dc,old);DeleteObject(pen);};
-        line(0,62,width,62);line(middle+24,320,width-32,320);line(32,height-126,middle-24,height-126);line(0,height-72,width,height-72);
+        line(0,62,width,62);line(middle+24,268,width-32,268);
+        if(!reverseMode)line(middle+24,405,width-32,405);line(32,height-126,middle-24,height-126);line(0,height-72,width,height-72);
         HPEN dashed=CreatePen(PS_DASH,1,RGB(141,194,201));auto oldPen=SelectObject(dc,dashed);auto oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
         RoundRect(dc,px(32),px(124),px(middle-24),px(180),px(10),px(10));SelectObject(dc,oldPen);SelectObject(dc,oldBrush);DeleteObject(dashed);
         BitBlt(target,0,0,client.right,client.bottom,dc,0,0,SRCCOPY);SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);
@@ -1079,14 +1355,19 @@ static LRESULT CALLBACK windowProc(HWND window,UINT message,WPARAM wparam,LPARAM
             return reinterpret_cast<LRESULT>(outer?app->background:app->white);}
         case WM_DRAWITEM:app->drawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lparam));return TRUE;
         case WM_ERASEBKGND:return TRUE;
-        case WM_HSCROLL:if(reinterpret_cast<HWND>(lparam)==app->control(FastConversion)){
-            app->setConversionMode(static_cast<ConversionMode>(SendMessageW(app->control(FastConversion),TBM_GETPOS,0,0)));return 0;}break;
+        case WM_HSCROLL:
+            if(reinterpret_cast<HWND>(lparam)==app->control(FastConversion)){
+                app->setConversionMode(static_cast<ConversionMode>(SendMessageW(app->control(FastConversion),TBM_GETPOS,0,0)));return 0;}
+            if(reinterpret_cast<HWND>(lparam)==app->control(KeepRightNumbers)){app->syncKeepNumbersSwitch();return 0;}
+            break;
         case WM_COMMAND:{const int id=LOWORD(wparam),notification=HIWORD(wparam);
             if((id==Forward||id==Reverse)&&notification==BN_CLICKED)app->setDirection(id==Reverse);
             else if((id==Bracket||id==Dollar)&&notification==BN_CLICKED)app->refresh();
             else if(id==Choose&&notification==BN_CLICKED)app->selectFile();
             else if(id==AddFolder&&notification==BN_CLICKED)app->selectDirectory(true);
-            else if(id==Advanced&&notification==BN_CLICKED)app->advancedSettings();
+            else if((id==Advanced||(id==RebuildAdvanced&&!app->reverseMode))&&notification==BN_CLICKED)app->advancedSettings(id==RebuildAdvanced);
+            else if(id==KeepRightNumbersLabel&&notification==STN_CLICKED&&!app->batchRunning){SendMessageW(app->control(KeepRightNumbers),TBM_SETPOS,TRUE,!app->switchOn(KeepRightNumbers));}
+            else if(id==RebuildNumbers&&notification==BN_CLICKED&&IsWindowEnabled(app->control(id)))app->startRebuild();
             else if(id==ClearQueue&&notification==BN_CLICKED&&!app->batchRunning){app->documents.clear();ListView_DeleteAllItems(app->control(QueueList));app->input.clear();app->run.summary=false;app->batchStarted=app->batchElapsed=0;app->updateElapsed();app->redrawCounts();app->refresh();}
             else if(id==ChooseDirectory&&notification==BN_CLICKED)app->selectDirectory();
             else if(id==Start&&notification==BN_CLICKED)app->startConversion();else if(id==Stop&&notification==BN_CLICKED)app->stop();

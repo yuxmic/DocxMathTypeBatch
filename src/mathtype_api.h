@@ -170,24 +170,23 @@ inline std::string exportNativeTex(MathTypeApi& api, const std::vector<unsigned 
     try {
         // INC_NONE=0：不附加翻译器名或私有 MTEF 注释；仅使用本机厂商翻译器。
         require(setTranslator(0, translator) == 0, "Select native TeX translator");
-        // LOCAL=-3，MTEF=4，TEXT=7；先以小缓冲获得实际长度，再重读完整结果。
-        char first[1]{};
-        // 沿用厂商宏的有效 dims 和空路径字符串，不猜测本机 WLL 的可选指针行为。
+        // 普通公式一次即可译出。较长结果按厂商返回的所需字节数扩容。
         struct Dimensions { short baseline; RECT bounds; } dimensions{};
-        const auto queried = transform(-3, 4, native.data(), static_cast<long>(native.size()),
-                                       -3, 7, first, 1, "", &dimensions);
-        const auto length = status(-1);
-        require((queried == -9 || queried == 0) && length > 0 && length < 1000000,
-                "Query translated TeX length");
-        std::vector<char> buffer(static_cast<size_t>(length) + 1, '\0');
-        require(transform(-3, 4, native.data(), static_cast<long>(native.size()), -3, 7,
-                          buffer.data(), static_cast<long>(buffer.size()), "", &dimensions) == 0,
-                "Translate actual native equation");
+        std::vector<char> buffer(4096);
+        auto translate=[&]{return transform(-3,4,native.data(),static_cast<long>(native.size()),-3,7,
+                                             buffer.data(),static_cast<long>(buffer.size()),"",&dimensions);};
+        const auto queried=translate();auto rc=queried;
+        const auto length=status(-1);
+        if(rc==-9&&length>=static_cast<long>(buffer.size())&&length<1000000){
+            buffer.resize(static_cast<size_t>(length)+1);rc=translate();
+        }
+        if(rc)std::printf("TRANSLATION_FAILED RESULT=%ld TRANSLATOR_STATUS=%ld REQUIRED=%ld\n",rc,status(-2),status(-1));
+        require(rc==0,"Translate actual native equation");
         const auto actual = status(-1);
+        require(actual>0&&actual<=static_cast<long>(buffer.size()),"Native translator result length");
+        require(std::find(buffer.begin(),buffer.end(),'\0')==buffer.begin()+actual-1,"Terminated TeX translation");
         std::printf("TRANSLATION_LENGTH QUERY=%ld REQUIRED=%ld ACTUAL=%ld TEX=%s\n",
                     queried, length, actual, buffer.data());
-        require(actual > 0 && actual <= length, "Native translator result length");
-        require(buffer.at(static_cast<size_t>(actual) - 1) == '\0', "Terminated TeX translation");
         const std::string result(buffer.data());
         require(!result.empty(), "Nonempty native TeX translation");
         require(reset() == 0, "Restore equation translation options");
@@ -206,8 +205,17 @@ struct EquationStyle {
 
 // ponytail: 只检查厂商 MTEF v5 的头部偏好区；完整数学结构审计时再增加正文解析。
 // 依据：https://docs.wiris.com/en_US/mathtype-mtef-v5-mathtype-40-and-later
+inline bool nativeInlineEquation(const std::vector<unsigned char>& data,size_t& position){
+    require(data.size()>6&&data.front()==5,"MTEF v5 header");
+    const auto end=std::find(data.begin()+5,data.end(),0);
+    require(end!=data.end()&&data.end()-end>=2,"MTEF application and equation options");
+    position=static_cast<size_t>(end-data.begin())+2;
+    const auto options=data[position-1];require((options&~1u)==0,"MTEF equation options");
+    return (options&1u)!=0;
+}
 inline EquationStyle inspectStyle(const std::vector<unsigned char>& data) {
     size_t position{};
+    EquationStyle result;result.inlineEquation=nativeInlineEquation(data,position);
     auto byte = [&]() { return static_cast<unsigned int>(data.at(position++)); };
     auto unsignedInteger = [&]() {
         const auto first = byte();
@@ -219,13 +227,6 @@ inline EquationStyle inspectStyle(const std::vector<unsigned char>& data) {
         for (auto next = byte(); next != 0; next = byte()) value += static_cast<char>(next);
         return value;
     };
-    require(byte() == 5, "MTEF v5 header");
-    position = 5;
-    string();
-    EquationStyle result;
-    const auto options = byte();
-    require((options & ~1u) == 0, "MTEF equation options");
-    result.inlineEquation = (options & 1u) != 0;
     std::vector<std::string> fonts(1);
     auto dimensions = [&]() {
         std::vector<std::pair<unsigned int, std::string>> values;

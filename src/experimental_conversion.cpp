@@ -220,7 +220,7 @@ void attachSourceLocations(const Region& region,std::vector<Target>& targets,con
     const auto original=originalRegion(locations,region.key);if(!original||targets.size()!=original->items.size())return;
     try{const long start=integer(region.range.Get(),L"Start");
         for(size_t i=0;i<targets.size();++i){auto& target=targets[i];const long relative=target.item.position.sourceStart-start;
-            if(target.kind==original->items[i].kind&&relative==original->items[i].relativeStart)target.item.position=original->items[i].position;
+            if(target.kind==original->items[i].kind&&(original->numberingRemoved||relative==original->items[i].relativeStart))target.item.position=original->items[i].position;
         }
     }catch(const std::exception& error){require(!taskCancelled()&&std::string(error.what())!="TASK_CANCELLED","TASK_CANCELLED");}
 }

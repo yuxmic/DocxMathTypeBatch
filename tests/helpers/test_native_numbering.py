@@ -66,3 +66,8 @@ for name, total, bracket in (
     assert actual == expected, (name, actual, text)
     assert not re.search(r'\(\d+\)' if bracket else r'\[\d+\]', text), (name, text)
     print(json.dumps({'Stage': name, 'Status': 'PASSED', 'VisibleNumbers': actual}))
+if custom:
+    with fitz.open(folder / 'chapter-restart.pdf') as pdf:
+        actual = re.findall(r'\((\d+)-(\d+)\)', ''.join(page.get_text() for page in pdf))
+    assert actual == [('1', str(i)) for i in range(1, count + 1)], actual
+    print(json.dumps({'Stage': 'chapter-restart', 'Status': 'PASSED', 'VisibleNumbers': actual}))

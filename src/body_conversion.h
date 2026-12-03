@@ -39,7 +39,8 @@ struct BodyTarget {
 };
 struct BodyOptions {
     ScanOptions scan;
-    bool reverse{},addRightNumbers{},selfTest{},abortTest{},stopTest{},formulaTabs{};
+    bool reverse{},keepRightNumbers{},addRightNumbers{},selfTest{},abortTest{},stopTest{},formulaTabs{},legacyOutput{};
+    std::wstring unnumberedCopy;
     EquationSpacing inlineSpacing,displaySpacing;
     EquationNumbering numbering;
     double requestedPoints{};

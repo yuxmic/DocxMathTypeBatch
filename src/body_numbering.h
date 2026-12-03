@@ -89,6 +89,7 @@ struct NativeNumberingSession {
                 for(long n=1;n<=fieldCount;++n){auto field=collectionItem(fields.Get(),n);const long kind=integer(field.Get(),L"Type");if(kind!=51&&kind!=12)continue;
                     const auto code=text(get(field.Get(),L"Code").Get(),L"Text");
                     if(nativeNumberField(kind,code)){require(!native[i],"One native number per display paragraph");native[i]=field;}
+                    if(kind==12&&code.find(L"SEQ DMTBNumberOrigin ")!=std::wstring::npos)seeds[L"DMTBNumberOrigin"]=field;
                     if(nativeResetSeed(kind,code)){const auto span=nativeFieldSpan(field.Get());if(native[i]){const auto outer=nativeFieldSpan(native[i].Get());if(span.start>=outer.start&&span.end<=outer.end)continue;}for(const auto& rule:NativeSequenceRules)if(nativeSequenceField(kind,code,rule.name))seeds[std::wstring(rule.name)]=field;}
                 }
                 // 旧起始值域不再重置中途序列；首个目标的隐藏种子域负责显式起始值。
@@ -111,11 +112,16 @@ struct NativeNumberingSession {
                 if(settings.start!=1)counters.emplace_back(L"MTEqn",settings.start-1);
                 if(settings.format.find(L"#C")!=std::wstring::npos)counters.emplace_back(L"MTChap",settings.chapter);
                 if(settings.format.find(L"#S")!=std::wstring::npos)counters.emplace_back(L"MTSec",settings.section);
+                if(!counters.empty()){
+                    long position=nativeFieldSpan(native[i].Get()).start;
+                    for(const auto& entry:seeds)position=std::min(position,nativeFieldSpan(entry.second.Get()).start);
+                    auto origin=seeds.count(L"DMTBNumberOrigin")?seeds.at(L"DMTBNumberOrigin"):nativeField(document,position,L"SEQ DMTBNumberOrigin");
+                    nativeStartContext(document,origin.Get());
+                    if(!scan.items[i].existingDisplay)remember(origin.Get());
+                }
                 for(const auto& counter:counters){
                     auto seed=seeds.count(counter.first)?seeds.at(counter.first):nativeField(document,nativeFieldSpan(native[i].Get()).start,L"SEQ "+counter.first+L" \\r "+std::to_wstring(counter.second)+L" \\h");
-                    const auto instruction=L"SEQ "+counter.first+L" \\r "+std::to_wstring(counter.second)+L" \\h";invoke(get(seed.Get(),L"Code").Get(),L"Text",DISPATCH_PROPERTYPUT,{instruction.c_str()});
-                    const auto updated=invoke(seed.Get(),L"Update",DISPATCH_METHOD);require(updated.v.vt==VT_BOOL&&updated.v.boolVal!=VARIANT_FALSE,"New numbering value initialized without error");
-                    require(text(get(seed.Get(),L"Result").Get(),L"Text").empty(),"Numbering seed has no displayed result");
+                    nativeStartValue(document,seed.Get(),counter.first,counter.second);
                     if(!scan.items[i].existingDisplay)remember(seed.Get());
                 }
             }

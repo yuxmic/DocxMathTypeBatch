@@ -118,7 +118,7 @@ static void makeFixture(WordSession& word, const std::wstring& base, const std::
 static int scanMain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc != 4 || (std::wstring(argv[1]) != L"--scan" && std::wstring(argv[1]) != L"--self-test")) {
-        std::puts("usage: docx-math-scan --scan <input.docx> <new-report.json> | --self-test <base.docx> <new-task-directory>"); return 2;
+        std::puts("usage: docx-math-scan --scan <input.doc|docx> <new-report.json> | --self-test <base.docx> <new-task-directory>"); return 2;
     }
     const bool selfTest = std::wstring(argv[1]) == L"--self-test";
     std::wstring base, destination, report;
@@ -129,8 +129,8 @@ static int scanMain(int argc, wchar_t** argv) {
         // Word 的相对路径解析可能使用自己的文档目录，先统一为本进程的绝对路径。
         base = absolutePath(argv[2]); destination = absolutePath(argv[3]);
         report = selfTest ? destination + L"\\scan.json" : destination;
-        require(base.size() > 5 && _wcsicmp(base.c_str() + base.size() - 5, L".docx") == 0, "DOCX input required");
-        requireDocxZip(base);
+        require(supportedWordFile(base),"DOC or DOCX input required");
+        if(selfTest)requireDocxZip(base);
         require(GetFileAttributesW(report.c_str()) == INVALID_FILE_ATTRIBUTES, "Report already exists");
         if (selfTest) {
             WordSession word;
