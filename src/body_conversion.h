@@ -40,7 +40,6 @@ struct BodyTarget {
 struct BodyOptions {
     ScanOptions scan;
     bool reverse{},keepRightNumbers{},addRightNumbers{},selfTest{},abortTest{},stopTest{},formulaTabs{},legacyOutput{};
-    std::wstring unnumberedCopy;
     EquationSpacing inlineSpacing,displaySpacing;
     EquationNumbering numbering;
     double requestedPoints{};
@@ -50,7 +49,7 @@ struct BodyOptions {
 inline bool selectedBodyItem(const BodyOptions& options,const ScanItem& item){
     return !options.scan.exactTargets||options.targets.count(item.span.start)!=0;
 }
-struct NumberingSummary {long inserted{},updated{},referencesUpdated{},addedFields{};};
+struct NumberingSummary {long inserted{},updated{},referencesUpdated{},addedFields{};size_t removed{},referencesFrozen{};};
 struct BodyResult {
     ScanResult scan;
     std::vector<ItemOutcome> outcomes;

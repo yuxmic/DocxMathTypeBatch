@@ -37,12 +37,15 @@ static std::wstring reasonText(const std::wstring& reason) {
     if (reason == L"UNBALANCED_BRACES") return L"花括号未配对";
     if (reason == L"UNBALANCED_ENVIRONMENTS") return L"LaTeX 环境未配对，请检查 begin/end 的名称和顺序";
     if (reason == L"UNMATCHED_OPEN") return L"缺少结束定界符或遇到结构边界";
+    if (reason == L"AMBIGUOUS_CURRENCY") return L"美元符号后有疑似金额，已保留原文。";
     if (reason == L"UNMATCHED_CLOSE") return L"缺少起始定界符";
     if (reason == L"MIXED_DELIMITERS") return L"定界符混用";
     if (reason == L"AMBIGUOUS_DOLLARS") return L"连续美元符含义不明确";
     if (reason == L"UNSAFE_MISSING_DELIMITER") return L"公式缺少起始反斜杠，且不满足安全补全条件，请补齐定界符";
     if (reason == L"UNSUPPORTED_LINE_BREAK") return L"公式内含换行，原文保留";
     if (reason == L"UNSUPPORTED_NON_ASCII_TEX") return L"公式内容含非 ASCII 字符，原文保留";
+    if (reason == L"UNPARSED_TEX_COMMAND") return L"MathType 未解析公式命令，已保留原式。请改用支持的命令";
+    if (reason == L"IMPORTED_STRUCTURE_MISSING") return L"回读时未找到原式的分式、根式、矩阵或上下标结构，已保留原式";
     if (reason == L"UNSUPPORTED_TEX_MATHML_COMPATIBILITY") return L"MathType 无法完整保留该公式的符号或间距，原公式保留";
     if (reason == L"OMML_UNSUPPORTED_STRETCHY_BRACKET" || reason == L"UNSUPPORTED_TEX_BRACKET_WIDTH") return L"MathType 无法保留覆盖整组的括号，原公式保留";
     if (reason == L"OMML_UNSUPPORTED_STRETCHY_HARPOON" || reason == L"UNSUPPORTED_TEX_HARPOON_WIDTH") return L"MathType 无法保留覆盖整组的左鱼叉，原公式保留";
@@ -92,6 +95,8 @@ static std::wstring reasonText(const std::wstring& reason) {
     if (reason == L"Protected document cannot be converted") return L"文件已限制编辑，请解除编辑限制后重试。";
     if (reason == L"INSTANT_PROTECTED_OR_TRACKED") return L"文件开启修订或已限制编辑，请关闭后保存并重试";
     if (reason == L"INSTANT_REMOVE_PACKAGE_UNSUPPORTED") return L"无法安全识别该文档中的编号域和引用，文件已保留";
+    if (reason == L"DUPLICATE_EQUATION_NUMBER") return L"发现重复的公式编号，未写入本次结果。请检查章、节起点，或改用带章号的编号格式。";
+    if (reason == L"EQUATION_INDENT_UNSUPPORTED") return L"无法从文档确定公式段落的可用宽度，请使用标准模式或调整左右缩进。";
     if (reason == L"INSTANT_MATHTYPE_TEMPLATE_MISSING") return L"找不到本机 MathType 的 Word 命令模板，请检查 MathType 安装";
     if (reason == L"INSTANT_CHAPTER_BREAK_NOT_INSERTED") return L"未能确认 MathType 插入了章节符，本次结果未交付";
     if (reason == L"Existing output directory required") return L"输出文件夹不存在或无法访问，请重新选择保存位置";
@@ -130,6 +135,9 @@ std::wstring problemReason(const std::wstring& reason) {
 std::wstring problemAdvice(const std::wstring& reason) {
     if(reason.rfind(L"ULTRA_",0)==0)return L"切换为标准或快速模式保留现有设置；若只需转换正文公式，也可关闭右编号后使用极速模式。";
     if(reason==L"EMPTY")return L"补上公式内容，或删除空的公式定界符。";
+    if(reason==L"AMBIGUOUS_CURRENCY")return L"金额无需处理。确实是公式时，请改用 \\(...\\) 标明范围。";
+    if(reason==L"UNPARSED_TEX_COMMAND")return L"检查命令拼写，将自定义命令展开后重试。带边框的公式可在 MathType 中手动添加边框。";
+    if(reason==L"IMPORTED_STRUCTURE_MISSING")return L"核对分式、根式、上下标及矩阵行列。可简化嵌套结构后再试，或手动编辑此式。";
     if(reason==L"UNBALANCED_BRACES")return L"检查并补齐成对的 { }，再重新转换。";
     if(reason==L"UNBALANCED_ENVIRONMENTS")return L"将每个 begin 与同名 end 配对，并检查嵌套顺序。";
     if(reason==L"UNMATCHED_OPEN"||reason==L"UNMATCHED_CLOSE"||reason==L"MIXED_DELIMITERS"||reason==L"UNSAFE_MISSING_DELIMITER"||reason==L"AMBIGUOUS_DOLLARS")return L"检查这一处公式的起止定界符，使用完整配对的 $...$、$$...$$、\\(...\\) 或 \\[...\\]。";
@@ -173,6 +181,12 @@ WorkerUpdate WorkerState::read(const std::string& value) {
             if(breaks)instantSummary+=L"，新增章节符 "+std::to_wstring(breaks)+L" 个";
             if(formatted)instantSummary+=L"，格式化编号 "+std::to_wstring(formatted)+L" 个";
             size_t removed{};if(stream>>removed&&removed)instantSummary+=L"，清理旧章节符 "+std::to_wstring(removed)+L" 个";
+            size_t unresolved{},bookmarks{},defaults{};
+            if(stream>>unresolved>>bookmarks>>defaults){
+                if(unresolved)instantSummary+=L"，章、节未确定，保留 "+std::to_wstring(unresolved)+L" 式";
+                if(bookmarks)instantSummary+=L"，为保护局部书签保留 "+std::to_wstring(bookmarks)+L" 式";
+                if(defaults)instantSummary+=L"，全文无章节符，章、节从 1 起算";
+            }
         }
         return {};
     }
@@ -395,6 +409,10 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         }
         currentFormula.clear();currentProblem={};
         if(experimentalConverting){++experimentalDone;if(!processingFormulas)return {WorkerEvent::Status,formulaLabel(experimentalDone,0)};}return {};
+    }
+    if(kind=="UI_NUMBER_COUNTS"){
+        require(static_cast<bool>(stream>>numbersAdded>>numbersUpdated>>numbersRemoved>>referencesUpdated>>referencesFrozen),"Numbering counters");
+        return {};
     }
     if(kind=="UI_CONVERT_SUMMARY"){
         std::string state;size_t total{};require(static_cast<bool>(stream>>state>>total>>succeeded>>failed>>unattempted>>rejected)&&total==succeeded+failed+unattempted,"Final conversion counters");

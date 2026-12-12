@@ -18,7 +18,14 @@ int main() {
         WorkerState ultra;ultra.reset(ConversionMode::Ultra);ultra.read("UI_SCAN_COUNTS 0 1000 0 0");
         const auto ultraProgress=ultra.read("UI_STAGE_PROGRESS CONVERTING 24 1000");
         require(ultraProgress.current==24&&ultraProgress.total==1000&&ultraProgress.label.find(L"24 / 1000")!=std::wstring::npos,"Ultra throttled progress carries current formula counters");
+        ultra.read("UI_NUMBER_COUNTS 20 0 0 0 0");
         ultra.read("UI_CONVERT_SUMMARY COMPLETE 1000 1000 0 0 0");
+        require(conversionSummary(ultra).find(L"新增编号 20")!=std::wstring::npos,"Include actual numbering work in the queue summary");
+        WorkerState reverse;reverse.reset(ConversionMode::Standard);
+        reverse.read("UI_NUMBER_COUNTS 0 0 3 0 2");
+        reverse.read("UI_CONVERT_SUMMARY PARTIAL 4 4 0 0 1");
+        require(conversionSummary(reverse).find(L"识别后保留 1")!=std::wstring::npos&&reverse.numbersRemoved==3&&reverse.referencesFrozen==2,
+                "Distinguish retained input, removed equation numbers and frozen references");
         QueuedDocument ultraDocument;ultraDocument.mode=ConversionMode::Ultra;ultraDocument.state=DocumentState::Complete;
         const auto ultraSummary=documentSummary(ultraDocument,L"");
         require(ultra.mode==ConversionMode::Ultra&&ultra.succeeded==1000&&ultraSummary.find(L"极速输出未经核验")!=std::wstring::npos&&ultraSummary.find(L"快速")==std::wstring::npos,"Ultra result retains its actual mode");

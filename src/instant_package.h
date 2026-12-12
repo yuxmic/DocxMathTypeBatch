@@ -5,7 +5,7 @@ struct InstantField {
     ComPtr<IXMLDOMNode> first,last,separator;
     std::wstring code;
     size_t begin{},end{};
-    bool simple{};
+    bool simple{},preserveStep{};
 };
 struct InstantBookmark {std::wstring name;size_t begin{},end{};ComPtr<IXMLDOMNode> first,last;};
 struct InstantStory {
@@ -80,6 +80,11 @@ bool instantReset(const InstantField& field){
     return command==L"SEQ"&&(name==L"MTEqn"||name==L"MTChap"||name==L"MTSec"||name==L"DMTBNumberOrigin")&&
            field.code.find(L"\\r")!=std::wstring::npos&&field.code.find(L"\\h")!=std::wstring::npos;
 }
+bool instantEquationStep(const InstantField& field){
+    const auto [command,name]=instantInstruction(field.code);
+    return command==L"SEQ"&&name==L"MTEqn"&&field.code.find(L"\\h")!=std::wstring::npos&&
+           field.code.find(L"\\c")==std::wstring::npos&&field.code.find(L"\\r")==std::wstring::npos;
+}
 bool instantMarker(IXMLDOMNode* node){
     return bool(select(node,L"self::w:bookmarkStart | self::w:bookmarkEnd | self::w:proofErr"));
 }
@@ -118,12 +123,12 @@ std::vector<ComPtr<IXMLDOMNode>> instantFieldNodes(const InstantField& field){
     }
     throw std::runtime_error("Could not locate complete MathType field");
 }
-void instantRemoveNumber(const InstantField& field,bool removeTab=true){
+void instantRemoveNumber(const InstantField& field,bool removeTab=true,bool exported=false){
     const auto fieldNodes=instantFieldNodes(field);
     auto before=instantSibling(fieldNodes.front().Get(),true);
     while(before&&instantMarker(before.Get()))before=instantSibling(before.Get(),true);
     if(removeTab&&before&&select(before.Get(),L"self::w:r[w:tab and count(*[not(self::w:rPr)])=1]")&&
-       select(ultraParent(before.Get()).Get(),L"self::w:p[w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4']]"))instantRemove(before.Get());
+       (exported||select(ultraParent(before.Get()).Get(),L"self::w:p[.//w:object/o:OLEObject[@ProgID='Equation.DSMT4']]")))instantRemove(before.Get());
     // 只删编号域，保留其中的书签标记，其他书签用法仍有合法位置。
     for(const auto& node:fieldNodes){
         if(instantMarker(node.Get()))continue;
@@ -160,7 +165,9 @@ void instantFreezeReference(const InstantField& field){
     require(visible,"Equation reference has no saved text");
 }
 
-constexpr const wchar_t* instantObject=L"w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4' and @Type='Embed']";
+constexpr const wchar_t* instantObject=
+    L"w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4' and @Type='Embed'] | "
+    L"w:fldSimple/w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4' and @Type='Embed']";
 bool isMathEmbed(const std::wstring& code){
     const auto [command,name]=instantInstruction(code);
     return command==L"EMBED"&&_wcsicmp(name.c_str(),L"Equation.DSMT4")==0;
@@ -175,8 +182,8 @@ struct InstantEquation {
     std::wstring before,after;
 };
 InstantEquation instantEquation(IXMLDOMNode* paragraph,const InstantStory& story,
-                               const std::vector<ComPtr<IXMLDOMNode>>& excluded={},bool forExport=false){
-    const auto shapes=nodes(paragraph,forExport?L"w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4' and @Type='Embed'] | w:fldSimple/w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4' and @Type='Embed']":instantObject);
+                               const std::vector<ComPtr<IXMLDOMNode>>& excluded={}){
+    const auto shapes=nodes(paragraph,instantObject);
     if(shapes.size()!=1)return {};
     const auto object=ultraParent(shapes.front().Get()),run=ultraParent(object.Get());
     auto simple=select(run.Get(),L"parent::w:fldSimple");
@@ -237,16 +244,16 @@ void instantClearTail(IXMLDOMNode* paragraph,size_t offset){
         offset=0;
     }
 }
-void instantManuals(InstantStory& story,InstantResult& result,bool allStories=false){
+void instantManuals(InstantStory& story,InstantResult& result){
     auto* document=story.document.Get();
     UltraResult ignored;
-    for(auto& item:candidates(document,ignored,allStories?L"//w:p[not(ancestor::w:del or ancestor::w:moveFrom)]":L"/w:document/w:body/w:p"))if(item.manualNumber){
+    for(auto& item:candidates(document,ignored,L"/w:document/w:body/w:p"))if(item.manualNumber){
         instantClearTail(item.paragraph.Get(),item.textStart+item.textLength);
         story.changed=true;++result.changed;
     }
-    for(const auto& para:nodes(document,allStories?L"//w:p[(w:r/w:object or w:fldSimple/w:r/w:object) and not(ancestor::w:del or ancestor::w:moveFrom)]":L"/w:document/w:body/w:p[w:r/w:object]")){
+    for(const auto& para:nodes(document,L"/w:document/w:body/w:p[w:r/w:object or w:fldSimple/w:r/w:object]")){
         InstantStory local;instantIndex(local,para.Get());
-        const auto item=instantEquation(para.Get(),local,{},allStories);
+        const auto item=instantEquation(para.Get(),local);
         if(item.first&&ultraBlank(item.before)&&manualEquationNumber(item.after)){
             for(const auto& node:item.suffix)instantRemove(node.Get());
             story.changed=true;++result.changed;
@@ -266,6 +273,67 @@ bool instantAdjacentMark(IXMLDOMNode* boundary,IXMLDOMNode* mark,bool before){
 std::wstring bookmarkKey(std::wstring name){
     for(auto& letter:name)letter=static_cast<wchar_t>(towupper(letter));
     return name;
+}
+// 在转换后的副本中定位成功项。未选择、失败或同文异源的公式不参与编号清理。
+void restrictExportNumbers(std::vector<InstantStory>& stories,const ExportedFormulas& exported,InstantResult& result){
+    auto& body=stories.front();UltraResult ignored;
+    const auto items=candidates(body.document.Get(),ignored,L"/w:document/w:body/*",true);
+    std::map<std::wstring,std::vector<const Candidate*>> found;
+    for(const auto& item:items){
+        std::wstring literal;
+        for(const auto& slice:item.slices)literal+=nodeText(slice.text.Get()).substr(slice.offset,slice.length);
+        if(exported.count(literal))found[literal].push_back(&item);
+    }
+    // 按段落的 COM 标识关联公式及其右侧编号，避免按文本猜测跨段位置。
+    auto identity=[](IXMLDOMNode* node){ComPtr<IUnknown> id;check(node->QueryInterface(IID_PPV_ARGS(&id)),"Identify exported paragraph");return id.Get();};
+    std::map<IUnknown*,const Candidate*> paragraphs;
+    for(const auto& [literal,matches]:found){
+        if(matches.size()!=exported.at(literal))continue;
+        for(const auto* item:matches)if(item->standalone){
+            if(item->manualNumber){
+                instantClearTail(item->paragraph.Get(),item->textStart+item->textLength);
+                body.changed=true;++result.changed;
+            }else if(!select(item->paragraph.Get(),L".//w:object | .//w:drawing | .//m:oMath | .//w:sdt | .//w:ins | .//w:del | .//w:moveFrom | .//w:moveTo | .//w:br")){
+                paragraphs.emplace(identity(item->paragraph.Get()),item);
+            }
+        }
+    }
+    std::set<size_t> allowed;
+    bool preserved=std::any_of(stories.begin()+1,stories.end(),[](const InstantStory& other){
+        return std::any_of(other.fields.begin(),other.fields.end(),instantNumber);
+    });
+    size_t lastRetained{};
+    for(const auto& field:body.fields)if(instantNumber(field)){
+        auto para=select(field.first.Get(),L"ancestor::w:p[1][parent::w:body]");
+        const auto it=para?paragraphs.find(identity(para.Get())):paragraphs.end();
+        bool right=false;
+        if(it!=paragraphs.end()&&field.last){
+            const auto boundary=field.simple?field.first:instantBoundary(field.first.Get());
+            auto run=ultraParent(it->second->slices.back().text.Get());
+            for(auto next=instantSibling(run.Get(),false);next;next=instantSibling(next.Get(),false)){
+                if(ultraSame(next.Get(),boundary.Get())){right=true;break;}
+            }
+        }
+        if(right)allowed.insert(field.begin);
+        else{preserved=true;lastRetained=field.begin;}
+    }
+    // 前面的编号被移除时，后面保留的编号仍依赖它的隐藏计数。只接续实际存在的递增域。
+    InstantField* outer{};
+    for(auto& field:body.fields){
+        if(field.begin>=lastRetained)break;
+        if(allowed.count(field.begin))outer=&field;
+        else if(outer&&field.end<outer->end&&field.last&&instantEquationStep(field))outer->preserveStep=true;
+    }
+    for(auto& story:stories){
+        auto& fields=story.fields;
+        fields.erase(std::remove_if(fields.begin(),fields.end(),[&](const InstantField& field){
+            if(instantInstruction(field.code).first==L"REF")return false;
+            if(&story!=&body||allowed.empty())return true;
+            if(instantNumber(field))return !allowed.count(field.begin);
+            // 部分导出时，保留仍可能被其余编号使用的章节和计数起点。
+            return preserved||!instantNumberingField(field)||!select(field.first.Get(),L"ancestor::w:p[1][parent::w:body]");
+        }),fields.end());
+    }
 }
 void instantEraseNumbers(std::vector<InstantStory>& stories,InstantResult& result,bool forExport=false){
     std::set<std::wstring> targets;
@@ -295,10 +363,13 @@ void instantEraseNumbers(std::vector<InstantStory>& stories,InstantResult& resul
                 // 正文可单独引用当前章号或式号。独立 SEQ 只清除隐藏的计数辅助域。
                 if(instantInstruction(field.code).first==L"SEQ"&&field.code.find(L"\\h")==std::wstring::npos)continue;
                 if(!select(field.first.Get(),L"ancestor::w:p"))continue;
-                instantRemoveNumber(field,instantNumber(field));
-                story.changed=true;++result.changed;removedThrough=field.end;
+                if(field.preserveStep){
+                    auto step=importXml(story.document.Get(),L"<w:fldSimple w:instr=' SEQ MTEqn \\h '/>");
+                    ultraAfter(instantBoundary(field.last.Get()).Get(),step.Get());
+                }
+                instantRemoveNumber(field,instantNumber(field),true);
+                story.changed=true;if(instantNumber(field))++result.changed;removedThrough=field.end;
             }
-            instantManuals(story,result,true);
             continue;
         }
         if(&story==&stories.front())instantManuals(story,result);
@@ -413,7 +484,7 @@ bool instantChapterField(const InstantField& field){
     const auto [command,name]=instantInstruction(field.code);
     return command==L"MACROBUTTON"&&(name==L"MTEditEquationSection"||name==L"MTEditEquationSection2");
 }
-unsigned instantChapterCounters(const InstantStory& story,const InstantField& outer,InstantCounters& counters){
+unsigned instantChapterCounters(const InstantStory& story,const InstantField& outer,InstantCounters& counters,unsigned* resets=nullptr){
     unsigned seen{};
     for(const auto& child:story.fields){
         if(child.begin<=outer.begin||child.end>=outer.end)continue;
@@ -423,7 +494,10 @@ unsigned instantChapterCounters(const InstantStory& story,const InstantField& ou
         if(!bit)continue;
         auto& value=bit==4?counters.chapter:bit==2?counters.section:counters.equation;
         const auto reset=child.code.find(L"\\r");
-        if(reset!=std::wstring::npos)value=std::max(0L,wcstol(child.code.c_str()+reset+2,nullptr,10));
+        if(reset!=std::wstring::npos){
+            value=std::max(0L,wcstol(child.code.c_str()+reset+2,nullptr,10));
+            if(resets)*resets|=bit;
+        }
         else if(child.code.find(L"\\c")==std::wstring::npos)++value;
         else continue;
         seen|=bit;
@@ -433,14 +507,14 @@ unsigned instantChapterCounters(const InstantStory& story,const InstantField& ou
 #include "heading_recognition.h"
 
 void rebuildHeadingBreaks(IXMLDOMDocument2* document,IXMLDOMDocument2* styles,IXMLDOMDocument2* numbering,const EquationNumbering& settings,InstantResult& result){
-    struct Heading {ComPtr<IXMLDOMNode> paragraph;InstantCounters before,expected;bool chapter{},matched{};};
+    struct Heading {ComPtr<IXMLDOMNode> paragraph;InstantCounters before,expected;bool chapter{},forceReset{},matched{};};
     const auto format=numberParts(settings,1);
     auto rows=readHeadingParagraphs(document,styles,numbering);
     classifyHeadings(rows);
     std::vector<Heading> headings;
     std::vector<InstantField> obsolete;
     InstantCounters current;
-    bool managed=false,atHeading=false;
+    bool managed=false,atHeading=false,chapterSeed=false,sectionSeed=false;
     for(const auto& row:rows){
         taskPulse();require(!taskCancelled(),"TASK_CANCELLED");
         const auto& para=row.paragraph;
@@ -450,10 +524,13 @@ void rebuildHeadingBreaks(IXMLDOMDocument2* document,IXMLDOMDocument2* styles,IX
         if(heading){
             // 两级标题都参与定位。未选的层级只用来清理旧断点，不应重置式号。
             managed=true;
-            atHeading=chapter?format.hasChapter:format.hasSection;
+            // 章符本身已经进入第一节。不要在 1.1 标题再次插入清零式号的节符。
+            atHeading=chapter?format.hasChapter:format.hasSection&&(!format.hasChapter||row.section!=current.section);
             if(atHeading){
                 const InstantCounters expected{chapter?row.chapter:current.chapter,chapter?1:row.section,0};
-                headings.push_back({para,current,expected,chapter});
+                // 前言中旧公式的隐藏起点仍会被 Word 执行，首个标题要明确指定起始值。
+                const bool forceReset=chapter?(current.chapter==0&&chapterSeed):(current.section==0&&sectionSeed);
+                headings.push_back({para,current,expected,chapter,forceReset});
                 current=expected;
             }
         }else if(row.role==HeadingRole::Uncertain||section){
@@ -463,15 +540,27 @@ void rebuildHeadingBreaks(IXMLDOMDocument2* document,IXMLDOMDocument2* styles,IX
 
         if(row.fields){
             InstantStory local;instantIndex(local,para.Get());
-            for(const auto& field:local.fields)if(instantChapterField(field)){
+            size_t outerEnd{};
+            for(const auto& field:local.fields){
+                if(field.begin<=outerEnd)continue;
+                outerEnd=field.end;
+                if(!instantChapterField(field)){
+                    if(field.last&&instantReset(field)){
+                        const auto name=instantInstruction(field.code).second;
+                        chapterSeed|=name==L"MTChap";sectionSeed|=name==L"MTSec";
+                    }
+                    continue;
+                }
                 if(!managed||!row.body){instantChapterCounters(local,field,current);continue;}
                 bool keep=false;
                 if(atHeading&&!headings.back().matched&&field.last){
                     auto& target=headings.back();auto after=target.before;
-                    const auto bits=instantChapterCounters(local,field,after);
+                    unsigned resets{};
+                    const auto bits=instantChapterCounters(local,field,after,&resets);
                     auto start=field.simple?field.first:ultraParent(field.first.Get());
                     const bool placed=heading||!select(start.Get(),L"preceding-sibling::*[.//w:t[normalize-space(.)!=''] or .//w:object or .//m:oMath]");
-                    keep=placed&&bits==(target.chapter?7u:3u)&&after.chapter==target.expected.chapter&&after.section==target.expected.section&&after.equation==0;
+                    keep=placed&&(!target.forceReset||(resets&(target.chapter?4u:2u)))&&bits==(target.chapter?7u:3u)&&
+                         after.chapter==target.expected.chapter&&after.section==target.expected.section&&after.equation==0;
                     if(keep)target.matched=true;
                 }
                 if(!keep)obsolete.push_back(field);
@@ -499,7 +588,7 @@ void rebuildHeadingBreaks(IXMLDOMDocument2* document,IXMLDOMDocument2* styles,IX
             const auto reset=advance?std::wstring():L" \\r "+std::to_wstring(value);
             return begin+instruction(L" SEQ "+name+reset+L" \\h \\* MERGEFORMAT ")+end;
         };
-        const bool next=heading.chapter?heading.expected.chapter==heading.before.chapter+1:heading.expected.section==heading.before.section+1;
+        const bool next=!heading.forceReset&&(heading.chapter?heading.expected.chapter==heading.before.chapter+1:heading.expected.section==heading.before.section+1);
         const auto label=heading.chapter?L"公式章 "+(next?std::wstring(L"(下一章)"):std::to_wstring(heading.expected.chapter))+L" 节 1":
                                          L"公式节 "+(next?std::wstring(L"(下一节)"):std::to_wstring(heading.expected.section));
         auto xml=begin+instruction(L" MACROBUTTON MTEditEquationSection2 ")+instruction(label)+
@@ -570,7 +659,89 @@ void updateBodyNumberReferences(const std::vector<InstantField>& references,cons
     }
 }
 
-bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const EquationNumbering& settings={}){
+// 书签在原编号内部时，只迁移恰好包住一个可见 SEQ 子域的书签。
+// 跨域、只覆盖部分文字或新格式没有对应分量时，整行保留，避免改变 REF 含义。
+struct ComponentBookmark {
+    ComPtr<IXMLDOMNode> start,end;
+    size_t slot{};
+};
+bool mapComponentBookmarks(const InstantStory& local,const std::vector<ComPtr<IXMLDOMNode>>& removed,
+                           const std::vector<std::pair<wchar_t,wchar_t>>& components,std::vector<ComponentBookmark>& mapped){
+    size_t ends{};
+    for(const auto& mark:removed){
+        if(select(mark.Get(),L"self::w:bookmarkEnd"))++ends;
+        if(!select(mark.Get(),L"self::w:bookmarkStart"))continue;
+        const auto id=attribute(mark.Get(),L"w:id");
+        const auto end=std::find_if(removed.begin(),removed.end(),[&](const auto& node){
+            return select(node.Get(),L"self::w:bookmarkEnd")&&attribute(node.Get(),L"w:id")==id;
+        });
+        if(end==removed.end())return false;
+        bool found{};
+        for(const auto& field:local.fields){
+            const auto [cmd,name]=instantInstruction(field.code);
+            if(cmd!=L"SEQ"||!field.last||field.code.find(L"\\c")==std::wstring::npos)continue;
+            const auto first=field.simple?field.first:ultraParent(field.first.Get());
+            const auto last=field.simple?field.last:ultraParent(field.last.Get());
+            if(!instantAdjacentMark(first.Get(),mark.Get(),true)||!instantAdjacentMark(last.Get(),end->Get(),false))continue;
+            const auto key=name==L"MTEqn"?L'E':name==L"MTChap"?L'C':name==L"MTSec"?L'S':L'?';
+            for(size_t i=0;i<components.size();++i)if(components[i].first==key){
+                if(found)return false;
+                mapped.push_back({mark,*end,i});found=true;
+            }
+        }
+        if(!found)return false;
+    }
+    return mapped.size()==ends;
+}
+
+// 读取保留编号的完整显示值。缺失分量或未知域结构不能据此判断重号。
+std::wstring retainedNumberText(const InstantStory& story,const InstantField& outer){
+    if(outer.simple)return nodeText(outer.first.Get());
+    std::wstring text;
+    auto between=[&](IXMLDOMNode* start,IXMLDOMNode* end){
+        if(ultraSame(start,end))return false;
+        for(auto node=instantSibling(start);node;node=instantSibling(node.Get())){
+            if(ultraSame(node.Get(),end))return true;
+            if(instantMarker(node.Get()))continue;
+            if(!select(node.Get(),L"self::w:r[not(*[not(self::w:rPr or self::w:t or self::w:instrText)])]"))return false;
+            for(const auto& part:nodes(node.Get(),L"w:t | w:instrText"))text+=nodeText(part.Get());
+        }
+        return false;
+    };
+    auto end=ultraParent(outer.last.Get());
+    if(outer.separator){
+        auto separator=ultraParent(outer.separator.Get());
+        if(!between(separator.Get(),end.Get()))return {};
+        if(!text.empty())return text;
+        end=separator;
+    }
+    // 原生 MTPlaceRef 通常没有外层结果。隐藏的递增域之后是字面量与可见 SEQ 缓存。
+    ComPtr<IXMLDOMNode> previous;
+    bool equation=false;
+    for(const auto& child:story.fields){
+        if(child.begin<=outer.begin||child.begin>=outer.end)continue;
+        if(!child.last||child.end>=outer.end)return {};
+        const auto last=child.simple?child.last:ultraParent(child.last.Get());
+        if(!previous){
+            if(!nativeIncrementCounter(child.code)||child.code.find(L"\\h")==std::wstring::npos)return {};
+        }else{
+            const auto [cmd,name]=instantInstruction(child.code);
+            if(cmd!=L"SEQ"||(name!=L"MTChap"&&name!=L"MTSec"&&name!=L"MTEqn")||child.code.find(L"\\c")==std::wstring::npos)return {};
+            auto first=child.simple?child.first:ultraParent(child.first.Get());
+            if(!between(previous.Get(),first.Get()))return {};
+            const auto size=text.size();
+            if(child.simple)text+=nodeText(child.first.Get());
+            else if(!child.separator||!between(ultraParent(child.separator.Get()).Get(),last.Get()))return {};
+            if(text.size()==size)return {};
+            equation|=name==L"MTEqn";
+        }
+        previous=last;
+    }
+    return equation&&between(previous.Get(),end.Get())?text:std::wstring();
+}
+
+bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const EquationNumbering& settings={},
+                         IXMLDOMDocument2* styles=nullptr){
     // 只索引含 OLE 或域的段落。Word 节宽由结尾的 sectPr 决定，公式章节符则在当前位置生效。
     const auto sections=nodes(document,L"/w:document/w:body/w:p/w:pPr/w:sectPr | /w:document/w:body/w:sectPr");
     std::vector<long> widths;
@@ -578,19 +749,35 @@ bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const 
     std::vector<std::pair<wchar_t,wchar_t>> components;
     auto numberTemplate=importXml(document,L"<root/>");number(document,numberTemplate.Get(),1,settings,&components);
     const auto tab=importXml(document,L"<w:r><w:tab/></w:r>");
-    std::map<long,ComPtr<IXMLDOMNode>> layouts;
+    const ParagraphIndents indents(styles);
     size_t sectionIndex{};
     InstantCounters counters;
     bool hasBreaks=false;
+    const auto format=numberParts(settings,1);
+    // Word 会把一条指令拆到多个 run。预判前言与实际计数复用同一份合并后的域索引。
+    const auto paragraphs=nodes(document,L"/w:document/w:body//w:p[not(ancestor::w:txbxContent) and (w:r/w:object or w:r/w:fldChar or w:fldSimple or w:pPr/w:sectPr)]");
+    std::vector<InstantStory> indexed(paragraphs.size());
+    bool hasMarkers=false;
+    for(size_t i=0;i<paragraphs.size();++i){
+        taskPulse();require(!taskCancelled(),"TASK_CANCELLED");
+        instantIndex(indexed[i],paragraphs[i].Get());
+        if(!hasMarkers&&std::any_of(indexed[i].fields.begin(),indexed[i].fields.end(),[](const auto& field){
+            return field.last&&instantChapterField(field);
+        })&&select(paragraphs[i].Get(),L"parent::w:body"))hasMarkers=true;
+    }
+    std::set<std::wstring> written;
+    std::vector<std::pair<const InstantStory*,const InstantField*>> retained;
     NumberBookmarks bookmarks;
     std::vector<InstantField> references;
     auto& sequence=counters.equation;
-    for(const auto& para:nodes(document,L"/w:document/w:body//w:p[not(ancestor::w:txbxContent) and (w:r/w:object or w:r/w:fldChar or w:fldSimple or w:pPr/w:sectPr)]")){
+    for(size_t paragraphIndex=0;paragraphIndex<paragraphs.size();++paragraphIndex){
         taskPulse();require(!taskCancelled(),"TASK_CANCELLED");
+        const auto& para=paragraphs[paragraphIndex];
+        const auto& local=indexed[paragraphIndex];
+        const auto retainedBefore=retained.size();
         const auto width=sectionIndex<widths.size()?widths[sectionIndex]:0;
         const bool body=bool(select(para.Get(),L"parent::w:body"));
         if(body&&select(para.Get(),L"w:pPr/w:sectPr"))++sectionIndex;
-        InstantStory local;instantIndex(local,para.Get());
         auto savedSequence=sequence;
         std::vector<ComPtr<IXMLDOMNode>> excluded,chapterNodes;
         ComPtr<IXMLDOMNode> anchor;
@@ -621,7 +808,7 @@ bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const 
                 instantChapterCounters(local,field,counters);
                 if(body&&select(para.Get(),instantObject)){
                     const auto first=field.simple?field.first:ultraParent(field.first.Get());
-                    if(select(first.Get(),L"preceding-sibling::w:r/w:object"))unsafe=true;
+                    if(select(first.Get(),L"preceding-sibling::w:r/w:object | preceding-sibling::w:fldSimple/w:r/w:object"))unsafe=true;
                     else{
                         auto children=instantFieldNodes(field);
                         chapterNodes.insert(chapterNodes.end(),children.begin(),children.end());
@@ -630,12 +817,13 @@ bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const 
                 }
                 continue;
             }
+            if(instantEquationStep(field)){++sequence;continue;}
             const bool old=instantNumber(field);
-            if(old){++sequence;++oldNumbers;}
+            if(old){++sequence;++oldNumbers;retained.emplace_back(&local,&field);}
             if(!body||(!old&&!instantReset(field)))continue;
             if(!old&&oldNumbers){unsafe=true;continue;}
             const auto first=field.simple?field.first:ultraParent(field.first.Get());
-            if(!select(first.Get(),L"preceding-sibling::w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4']")){
+            if(!select(first.Get(),L"preceding-sibling::w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4'] | preceding-sibling::w:fldSimple/w:r/w:object/o:OLEObject[@ProgID='Equation.DSMT4']")){
                 unsafe=true;continue;
             }
             if(!field.simple&&(nodes(first.Get(),L"*[not(self::w:rPr)]").size()!=1||
@@ -658,40 +846,58 @@ bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const 
             if(oldNumbers)++result.skipped;
             continue;
         }
+        std::vector<ComponentBookmark> mapped;
+        if(!mapComponentBookmarks(local,excluded,components,mapped)){
+            ++result.skipped;++result.unmappedBookmarks;continue;
+        }
+        const bool startChapter=format.hasChapter&&counters.chapter==0;
+        const bool startSection=format.hasSection&&counters.section==0;
+        if((startChapter||startSection)&&hasMarkers){
+            // 已存在明确章节时，前置内容不能冒充第一章，也不能生成第零章。
+            ++result.skipped;++result.unresolvedHeadings;continue;
+        }
         const bool hasTabs=select(para.Get(),L"w:pPr/w:tabs/w:tab[@w:val='right']")&&
                            select(para.Get(),L"w:pPr/w:tabs/w:tab[@w:val='center']");
-        if(!hasTabs&&width<=0){++result.skipped;continue;}
-        if(!hasTabs){
-            auto& prepared=layouts[width];
-            if(!prepared){auto sample=importXml(document,L"<w:p/>");layout(document,sample.Get(),L"left",width);prepared=select(sample.Get(),L"w:pPr");}
-            layout(document,para.Get(),L"left",width,prepared.Get());
-            const auto props=select(para.Get(),L"w:pPr");
-            if(auto section=select(props.Get(),L"w:sectPr"))append(props.Get(),section.Get());
+        const auto margins=indents.resolve(para.Get());
+        if(margins.usable(width))layout(document,para.Get(),L"left",width,margins);
+        else if(!hasTabs){++result.skipped;continue;}
+        // 无章节信息的整篇文稿用隐藏序列初始化为 1，Word 更新域后仍从 1 开始。
+        if(startChapter||startSection){
+            auto seed=[&](const std::wstring& name){
+                auto field=importXml(document,L"<w:fldSimple w:instr=' SEQ "+name+L" \\r 1 \\h '/>");
+                ultraAfter(item.last.Get(),field.Get());
+            };
+            if(startChapter){seed(L"MTChap");counters.chapter=1;}
+            if(startSection){seed(L"MTSec");counters.section=1;}
+            ++result.defaultStarts;
         }
-        // 在原编号处插入，保持外部书签范围。编号内部的书签边界移到新域两侧。
+        // 在原编号处插入，保持外部书签范围。
         if(!anchor)for(const auto& node:item.suffix)
             if(select(node.Get(),L"self::w:t[normalize-space(.)!='']")){anchor=ultraParent(node.Get());break;}
         sequence=savedSequence+1;
         auto group=ultraClone(numberTemplate.Get());
-        size_t index{};
-        for(const auto& slot:nodes(group.Get(),L"w:fldSimple/w:r/w:instrText")){
-            const auto [component,style]=components.at(index++);
+        const auto slots=nodes(group.Get(),L"w:fldSimple");
+        for(size_t i=0;i<slots.size();++i){
+            const auto [component,style]=components.at(i);
             const long value=component==L'C'?counters.chapter:component==L'S'?counters.section:sequence;
-            check(slot->put_text(Value(value?numberText(value,style).c_str():L"0").v.bstrVal),"Set rebuilt number");
+            auto text=select(slots[i].Get(),L"w:r/w:instrText");
+            check(text->put_text(Value(numberText(value,style).c_str()).v.bstrVal),"Set rebuilt number");
         }
-        for(const auto& node:excluded)if(select(node.Get(),L"self::w:bookmarkStart"))
-            check(para->insertBefore(node.Get(),Value(anchor.Get()).v,nullptr),"Preserve number bookmark start");
         auto numberRuns=nodes(group.Get(),L"*");
-        std::wstring displayed;
+        auto active=settings;active.chapter=counters.chapter;active.section=counters.section;
+        const auto parts=numberParts(active,sequence);
+        const auto displayed=parts.before+parts.digits+parts.after;
+        require(written.insert(displayed).second,"DUPLICATE_EQUATION_NUMBER");
         const auto starts=nodes(para.Get(),L"w:bookmarkStart");
-        if(!starts.empty()){
-            // 外域中首个子域负责递增，其后的文字及子域结果构成可见编号。
-            for(const auto& text:nodes(group.Get(),L"w:r[preceding-sibling::w:r/w:fldChar[@w:fldCharType='end']]/w:instrText | w:fldSimple/w:r/w:instrText"))
-                displayed+=nodeText(text.Get());
-        }
         for(const auto& node:numberRuns){
             if(anchor)check(para->insertBefore(node.Get(),Value(anchor.Get()).v,nullptr),"Replace right number");
             else append(para.Get(),node.Get());
+        }
+        for(const auto& mark:mapped){
+            const auto& slot=slots[mark.slot];
+            check(para->insertBefore(mark.start.Get(),Value(slot.Get()).v,nullptr),"Preserve component bookmark start");
+            ultraAfter(slot.Get(),mark.end.Get());
+            bookmarks[bookmarkKey(attribute(mark.start.Get(),L"w:name"))]=nodeText(slot.Get());
         }
         for(const auto& node:excluded)if(!instantMarker(node.Get()))instantRemove(node.Get());
         for(const auto* spacing:{&item.prefix,&item.suffix})for(const auto& node:*spacing){
@@ -709,139 +915,14 @@ bool rebuildRightNumbers(IXMLDOMDocument2* document,InstantResult& result,const 
                     bookmarks[bookmarkKey(attribute(start.Get(),L"w:name"))]=displayed;
             }
         }
+        retained.resize(retainedBefore);
         ++result.changed;
+    }
+    // 只核对本次实际写入的编号，独立存在的旧号之间不互相阻断。
+    if(!written.empty())for(const auto& [story,field]:retained){
+        const auto cached=retainedNumberText(*story,*field);
+        require(cached.empty()||!written.count(cached),"DUPLICATE_EQUATION_NUMBER");
     }
     updateBodyNumberReferences(references,bookmarks,result);
     return hasBreaks;
-}
-
-void instantXmlSelfTest(){
-    auto document=xmlDocument(L"<w:document "+std::wstring(namespaces)+LR"(><w:body>
-        <w:p><w:pPr><w:pStyle w:val="MTDisplayEquation"/></w:pPr><w:r><w:object><o:OLEObject ProgID="Equation.DSMT4" Type="Embed"/></w:object></w:r></w:p>
-        <w:p><w:r><w:t>\[x\]（3-5）</w:t></w:r></w:p>
-        <w:p><w:r><w:t>说明 (5)</w:t></w:r></w:p>
-        <w:p><w:r><w:t>正文引用</w:t></w:r><w:r><w:object><o:OLEObject ProgID="Equation.DSMT4" Type="Embed"/></w:object></w:r><w:r><w:t>(901)</w:t></w:r></w:p>
-        <w:p><w:r><w:t>正文多式</w:t></w:r><w:r><w:object><o:OLEObject ProgID="Equation.DSMT4" Type="Embed"/></w:object></w:r><w:r><w:object><o:OLEObject ProgID="Equation.DSMT4" Type="Embed"/></w:object></w:r></w:p>
-        <w:sectPr><w:pgSz w:w="10000"/><w:pgMar w:left="1000" w:right="1000"/></w:sectPr>
-        </w:body></w:document>)");
-    check(document->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Instant test namespaces");
-    auto styles=xmlDocument(L"<w:styles "+std::wstring(namespaces)+LR"(>
-        <w:style w:type="paragraph" w:styleId="MTDisplayEquation"><w:pPr><w:tabs>
-        <w:tab w:val="center" w:pos="4000"/><w:tab w:val="right" w:pos="8000"/>
-        </w:tabs></w:pPr></w:style></w:styles>)");
-    check(styles->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Instant style test namespaces");
-    std::vector<InstantStory> stories{{{},document}};
-    InstantResult added;
-    require(instantAddNumbers(stories.front(),{},added,styles.Get())&&added.changed==1,"Add right number with matching inherited display tabs");
-    auto paragraph=select(document.Get(),L"/w:document/w:body/w:p[1]");
-    auto first=select(paragraph.Get(),L"w:r[w:fldChar/@w:fldCharType='begin'][1]");
-    ComPtr<IXMLDOMText> indentation;
-    check(document->createTextNode(Value(L"\r\n  ").v.bstrVal,&indentation),"Create test XML indentation");
-    ultraAfter(first.Get(),indentation.Get());
-    auto seed=importXml(document.Get(),L"<w:fldSimple w:instr='SEQ MTEqn \\r 26 \\h'/>");
-    check(paragraph->insertBefore(seed.Get(),Value(first.Get()).v,nullptr),"Insert test numbering seed");
-    auto start=importXml(document.Get(),L"<w:bookmarkStart w:id='42' w:name='eq1'/>");
-    check(paragraph->insertBefore(start.Get(),Value(first.Get()).v,nullptr),"Insert test equation bookmark");
-    auto wide=importXml(document.Get(),L"<w:bookmarkStart w:id='43' w:name='whole'/>");
-    auto beforeFormula=select(paragraph.Get(),L"w:r[1]");
-    check(paragraph->insertBefore(wide.Get(),Value(beforeFormula.Get()).v,nullptr),"Insert broad test bookmark");
-    appendXml(document.Get(),paragraph.Get(),L"<w:bookmarkEnd w:id='42'/><w:bookmarkEnd w:id='43'/>");
-    auto second=select(document.Get(),L"/w:document/w:body/w:p[3]");
-    appendXml(document.Get(),second.Get(),L"<w:fldSimple w:instr='REF eq1'><w:r><w:t>(1)</w:t></w:r></w:fldSimple>"
-        L"<w:fldSimple w:instr='REF whole'><w:r><w:t>whole</w:t></w:r></w:fldSimple>"
-        L"<w:fldSimple w:instr='MACROBUTTON MTEditEquationSection'><w:r><w:t>chapter</w:t></w:r></w:fldSimple>");
-    auto rebuilt=xmlDocument(nodeXml(document.Get()));
-    check(rebuilt->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Rebuild test namespaces");
-    for(int pass=0;pass<2;++pass){
-        InstantResult result;rebuildRightNumbers(rebuilt.Get(),result);
-        require(result.changed==1&&!result.skipped&&nodes(rebuilt.Get(),L"//w:instrText[contains(.,'MTPlaceRef')]").size()==1&&
-                !select(rebuilt.Get(),L"//w:fldSimple[contains(@w:instr,'\\r 26')]")&&
-                select(rebuilt.Get(),L"//w:bookmarkStart[@w:name='eq1']/following-sibling::w:r[w:instrText[contains(.,'MTPlaceRef')]]/following-sibling::w:bookmarkEnd[@w:id='42']")&&
-                select(rebuilt.Get(),L"//w:fldSimple[@w:instr='REF eq1']"),"Repeated rebuild removes old seed and preserves live number reference");
-    }
-    // 复用正文样本检查位置、去重、格式缓存以及标题样式继承。
-    auto heading=importXml(rebuilt.Get(),L"<w:p><w:pPr><w:pStyle w:val='MyHeading'/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p>");
-    auto body=select(rebuilt.Get(),L"/w:document/w:body"),equation=select(body.Get(),L"w:p[1]");
-    check(body->insertBefore(heading.Get(),Value(equation.Get()).v,nullptr),"Insert test heading");
-    auto styleRoot=select(styles.Get(),L"/w:styles");
-    appendXml(styles.Get(),styleRoot.Get(),L"<w:style w:type='paragraph' w:styleId='MyHeading'><w:basedOn w:val='Base'/></w:style><w:style w:type='paragraph' w:styleId='Base'><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:style>");
-    for(int pass=0;pass<2;++pass){
-        const EquationNumbering format{L"[#CI-#Ea]"};
-        InstantResult result;rebuildHeadingBreaks(rebuilt.Get(),styles.Get(),nullptr,format,result);
-        rebuildRightNumbers(rebuilt.Get(),result,format);
-        require(result.chapterBreaks==(pass?0u:1u)&&result.removedBreaks==(pass?0u:1u)&&
-                select(rebuilt.Get(),L"//w:fldSimple[@w:instr='REF eq1']/w:r/w:t[.='[I-a]']")&&
-                select(rebuilt.Get(),L"//w:fldSimple[@w:instr='REF whole']/w:r/w:t[.='whole']")&&
-                select(heading.Get(),L"w:r[w:instrText[contains(.,'MTEditEquationSection')]]/w:rPr/w:vanish")&&
-                select(equation.Get(),L"w:fldSimple[contains(@w:instr,'MTChap')]/w:r/w:instrText[.='I']")&&
-                select(equation.Get(),L"w:fldSimple[contains(@w:instr,'MTEqn')]/w:r/w:instrText[.='a']"),
-                "Repair misplaced chapter once and format native number components");
-    }
-    // 同一份正文覆盖偏低的标题样式、章内局部编号、自动列表和应当保留的手工断点。
-    auto hierarchy=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body/></w:document>");
-    check(hierarchy->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Heading test namespaces");
-    auto list=xmlDocument(L"<w:numbering "+std::wstring(namespaces)+LR"(>
-        <w:abstractNum w:abstractNumId="3">
-          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="ChapterStyle"/><w:lvlText w:val="%1."/></w:lvl>
-          <w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:pStyle w:val="SectionStyle"/><w:lvlText w:val="%1.%2"/></w:lvl>
-        </w:abstractNum><w:num w:numId="5"><w:abstractNumId w:val="3"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride></w:num>
-        </w:numbering>)");
-    check(list->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Heading list test namespaces");
-    appendXml(styles.Get(),styleRoot.Get(),LR"(
-        <w:style w:type="paragraph" w:styleId="Cover"><w:name w:val="Title"/></w:style>
-        <w:style w:type="paragraph" w:styleId="ChapterStyle"><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr><w:outlineLvl w:val="2"/></w:pPr></w:style>
-        <w:style w:type="paragraph" w:styleId="SectionStyle"><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr><w:outlineLvl w:val="3"/></w:pPr></w:style>)");
-    auto testBody=select(hierarchy.Get(),L"/w:document/w:body");
-    std::vector<std::pair<long,long>> expected;
-    auto addHeading=[&](const wchar_t* title,int rank=9,long chapter=0,long section=0,std::wstring props=L""){
-        if(rank!=9)props+=L"<w:outlineLvl w:val='"+std::to_wstring(rank)+L"'/>";
-        auto item=importXml(hierarchy.Get(),L"<w:p><w:pPr>"+props+L"</w:pPr><w:r><w:t>"+title+L"</w:t></w:r></w:p>");
-        append(testBody.Get(),item.Get());expected.emplace_back(chapter,section);return item;
-    };
-    addHeading(L"工程报告",9,0,0,L"<w:pStyle w:val='Cover'/>");
-    addHeading(L"编制单位",0);
-    addHeading(L"绪论",2,1,1,L"<w:pageBreakBefore/>");addHeading(L"概述",3,1,1);
-    addHeading(L"2.研究方法",2,2,1);addHeading(L"2.1 数据",3,2,1);addHeading(L"2.1.1 初筛",4);
-    addHeading(L"第五章 试验",2,5,1);addHeading(L"1.数据来源",3,5,1);addHeading(L"1.1 样本",4);addHeading(L"2.计算方法",3,5,2);
-    addHeading(L"操作步骤如下：");addHeading(L"1.打开文件");addHeading(L"2.选择目录");
-    auto ambiguous=addHeading(L"9.1 上层章不明",3);
-    appendXml(hierarchy.Get(),ambiguous.Get(),L"<w:fldSimple w:instr='MACROBUTTON MTEditEquationSection'/>");
-    addHeading(L"整定方案",9,7,1,L"<w:pStyle w:val='ChapterStyle'/>");addHeading(L"试验条件",9,7,3,L"<w:pStyle w:val='SectionStyle'/>");
-    for(int pass=0;pass<2;++pass){
-        InstantResult result;rebuildHeadingBreaks(hierarchy.Get(),styles.Get(),list.Get(),{L"(#C1.#S1-#E1)"},result);
-        require(result.chapterBreaks==(pass?0u:9u)&&!result.removedBreaks&&select(ambiguous.Get(),L"w:fldSimple"),"Keep the manual break in an ambiguous section across repeated processing");
-        InstantCounters count;const auto paragraphs=nodes(testBody.Get(),L"w:p");
-        for(size_t i=0;i<paragraphs.size();++i){
-            InstantStory story;instantIndex(story,paragraphs[i].Get());
-            unsigned counters=0;
-            for(const auto& field:story.fields)if(instantChapterField(field))counters|=instantChapterCounters(story,field,count);
-            const auto [chapter,section]=expected[i];
-            require(chapter?(counters&&count.chapter==chapter&&count.section==section):!counters,"Write chapter and section numbers at their semantic body headings only");
-        }
-    }
-    // 同一副本切换编号格式后，上一种格式多出的章符或节符不能再重置式号。
-    struct LevelCase{const wchar_t* format;size_t chapters,sections;};
-    for(const LevelCase sample: {LevelCase{L"(#C1-#E1)",4,0},LevelCase{L"[#Si/#Ea]",0,5},LevelCase{L"(#E1)",0,0}}){
-        InstantResult result;rebuildHeadingBreaks(hierarchy.Get(),styles.Get(),list.Get(),{sample.format},result);
-        require(nodes(testBody.Get(),L"w:p/w:r/w:instrText[starts-with(.,'公式章 ')]").size()==sample.chapters&&
-                nodes(testBody.Get(),L"w:p/w:r/w:instrText[starts-with(.,'公式节 ')]").size()==sample.sections&&
-                select(ambiguous.Get(),L"w:fldSimple"),"Keep only the requested heading levels in recognized text");
-    }
-    instantIndex(stories.front());
-    InstantResult repeated;
-    require(!instantAddNumbers(stories.front(),{},repeated)&&repeated.changed==0,"Use existing numbers path when right numbering already exists");
-    // 反向清理与独立删除编号共用样本，核对章节符、引用文字和无关书签的不同去向。
-    auto exportDoc=xmlDocument(nodeXml(document.Get()));
-    check(exportDoc->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Export test namespaces");
-    std::vector<InstantStory> exported{{{},exportDoc}};instantIndex(exported.front());
-    InstantResult cleared;instantEraseNumbers(exported,cleared,true);
-    require(cleared.references==1&&!select(exportDoc.Get(),L"//w:instrText[contains(.,'MTPlaceRef')] | //w:fldSimple[contains(@w:instr,'MTEditEquationSection') or contains(@w:instr,'MTEqn') or @w:instr='REF eq1']")&&
-            select(exportDoc.Get(),L"//w:p[3]/w:r/w:t[.='(1)']")&&select(exportDoc.Get(),L"//w:fldSimple[@w:instr='REF whole']"),"Reverse export clears equation fields and keeps reference text");
-    InstantResult removed;instantEraseNumbers(stories,removed);
-    require(removed.changed==2&&removed.references==1&&nodes(document.Get(),L"//o:OLEObject | //w:bookmarkStart | //w:bookmarkEnd").size()==8&&
-            nodeText(select(document.Get(),L"/w:document/w:body/w:p[2]/w:r/w:t").Get())==L"\\[x\\]"&&
-            !select(paragraph.Get(),L".//w:fldChar | .//w:fldSimple | w:r/w:tab[preceding::w:object]")&&
-            select(second.Get(),L"w:r/w:t[.='(1)']")&&select(second.Get(),L"w:fldSimple[@w:instr='REF whole']")&&
-            select(second.Get(),L"w:fldSimple[contains(@w:instr,'MTEditEquationSection')]"),
-            "Remove numbers while preserving equations, unrelated text, chapter breaks and reference text");
 }

@@ -185,8 +185,7 @@ inline std::string exportNativeTex(MathTypeApi& api, const std::vector<unsigned 
         const auto actual = status(-1);
         require(actual>0&&actual<=static_cast<long>(buffer.size()),"Native translator result length");
         require(std::find(buffer.begin(),buffer.end(),'\0')==buffer.begin()+actual-1,"Terminated TeX translation");
-        std::printf("TRANSLATION_LENGTH QUERY=%ld REQUIRED=%ld ACTUAL=%ld TEX=%s\n",
-                    queried, length, actual, buffer.data());
+        std::printf("TRANSLATION_LENGTH QUERY=%ld REQUIRED=%ld ACTUAL=%ld\n",queried,length,actual);
         const std::string result(buffer.data());
         require(!result.empty(), "Nonempty native TeX translation");
         require(reset() == 0, "Restore equation translation options");

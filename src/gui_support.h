@@ -28,8 +28,18 @@ struct QueuedDocument {
     std::vector<WorkerWarning> warnings;
     bool layoutChecked{};
     FileStamp outputStamp;
-    std::wstring instantSummary;
+    std::wstring instantSummary,conversionSummary;
 };
+
+inline std::wstring conversionSummary(const WorkerState& run){
+    std::wstring summary=L"成功 "+std::to_wstring(run.succeeded)+L" 式";
+    auto count=[&](const wchar_t* label,size_t value){if(value)summary+=std::wstring(L" · ")+label+L" "+std::to_wstring(value);};
+    count(L"识别后保留",run.rejected);count(L"转换失败",run.failed);count(L"未处理",run.unattempted);
+    count(L"新增编号",run.numbersAdded);count(L"更新编号",run.numbersUpdated);count(L"清除编号",run.numbersRemoved);
+    count(L"更新引用",run.referencesUpdated);count(L"转为文字的引用",run.referencesFrozen);
+    count(L"版式提醒",run.warnings.size());
+    return summary;
+}
 
 inline std::wstring windowText(HWND window) {
     const int length = GetWindowTextLengthW(window);
@@ -58,10 +68,14 @@ inline std::wstring documentDetails(const QueuedDocument& item,const std::wstrin
 
 inline std::wstring documentSummary(const QueuedDocument& item,const std::wstring& environment) {
     const auto name=item.path.substr(item.path.find_last_of(L"\\/")+1);
-    std::wstring text=std::wstring(DocumentStates[static_cast<int>(item.state)])+(unverifiedMode(item.mode)?L"（"+std::wstring(conversionModeLabel(item.mode))+L"）":L"")+L" · "+std::to_wstring(item.problems.size())+L" 条问题";
+    std::wstring text=std::wstring(DocumentStates[static_cast<int>(item.state)])+(unverifiedMode(item.mode)?L"（"+std::wstring(conversionModeLabel(item.mode))+L"）":L"");
+    // 编号任务可能只返回汇总的跳过数，没有逐条问题记录。
+    if(item.state!=DocumentState::Partial||!item.problems.empty())text+=L" · "+std::to_wstring(item.problems.size())+L" 条问题";
     if(!item.warnings.empty())text+=L" · "+std::to_wstring(item.warnings.size())+L" 条版式提醒";
     text+=L"\r\n"+name+L"\r\n";
     if(!item.instantSummary.empty())text+=item.instantSummary+L"\r\n";
+    if(!item.conversionSummary.empty())text+=item.conversionSummary+L"\r\n";
+    if(!item.output.empty())text+=L"当前副本："+item.output+L"\r\n";
     if(item.state==DocumentState::Failed){
         text+=item.output.empty()?L"本文件未交付处理结果。\r\n":L"可打开已保存的结果。\r\n";
         if(!item.stage.empty()){const auto split=item.stage.find(L" · ");text+=L"处理阶段："+(split==std::wstring::npos?item.stage:item.stage.substr(split+3))+L"\r\n";}

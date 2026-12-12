@@ -9,12 +9,15 @@ if($Suite -eq 'Static'){return}
 if(-not $SkipBuild){
     $buildTarget=if($Suite -eq 'Pure'){'Native'}else{'All'}
     & (Join-Path $PSScriptRoot 'build.ps1') -Target $buildTarget
+    if($Suite -eq 'Pure'){& (Join-Path $PSScriptRoot 'build.ps1') -Target Prototype}
 }
 # 先检查文本、编号和包资产纯规则，失败时不启动任何 Office 任务。
 & (Join-Path $PSScriptRoot 'build/bin/native-api-probe.exe') --compatible-tex-self-test
 if($LASTEXITCODE -ne 0){throw '纯逻辑检查失败。'}
 & (Join-Path $PSScriptRoot 'build/bin/worker-client-tests.exe')
 if($LASTEXITCODE -ne 0){throw '工作进程协议检查失败。'}
+& (Join-Path $PSScriptRoot 'build/bin/ultra-equation-worker.exe') --xml-self-test
+if($LASTEXITCODE -ne 0){throw 'DOCX 公式识别、分章、编号或引用检查失败。'}
 if($Suite -eq 'Pure'){Write-Output 'TEST_SUITE_PASSED: Pure';return}
 $groups=[ordered]@{
     Core=@('lightweight','advanced','native-display','native-numbering','experimental','experimental-fast','layout-warnings','agent')

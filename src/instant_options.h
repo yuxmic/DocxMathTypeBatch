@@ -14,6 +14,7 @@ struct InstantOptions {
 struct InstantResult {
     size_t changed{}, skipped{}, references{}, chapterBreaks{}, formatted{}, removedBreaks{};
     bool hiddenChanged{};
+    size_t unresolvedHeadings{},unmappedBookmarks{},defaultStarts{};
 };
 
 inline const wchar_t* instantName(InstantAction action) {

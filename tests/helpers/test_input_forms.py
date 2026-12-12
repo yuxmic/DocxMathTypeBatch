@@ -79,7 +79,7 @@ def check(folder):
             assert Counter(package.read(part) for part in package.namelist() if part.startswith('word/embeddings/') and part.endswith('.xlsx')) == embeddings
         result = audit(path)
         if name == 'embedded-forms-reverse':
-            assert result['MathType'] == 0 and report['ExportedMathType'] == 1
+            assert result['MathType'] == 0 and report['ExportedMathType'] == 3
             assert r'50\%' in document.paragraphs[0].text and r'25\%' in document.tables[0].cell(0, 0).text
         else:
             assert report['FailedPreserved'] == 1 and report['RejectedPreserved'] == (3 if name == 'embedded-forms-extra' else 2)

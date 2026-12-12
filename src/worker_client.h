@@ -44,6 +44,7 @@ struct WorkerState {
     ConversionMode mode{ConversionMode::Standard};
     long existing{};
     size_t targets{},inlines{},completed{},succeeded{},failed{},unattempted{},rejected{};
+    size_t numbersAdded{},numbersUpdated{},numbersRemoved{},referencesUpdated{},referencesFrozen{};
     std::string progressStage;
     std::wstring error,outcome,lastStage,currentFormula,instantSummary;
     std::vector<std::wstring> failures;

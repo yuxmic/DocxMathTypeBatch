@@ -80,6 +80,8 @@ struct App {
     std::wstring numberModeHelpText{L"仅重建编号沿用已有公式章节符。智能分章并编号按正文标题和编号格式整理章符、节符，更新已有编号并补齐缺号。文档含公式编号交叉引用时，建议选智能分章并编号。"};
     std::wstring executable, input, task, stopFile, output, resultReport;
     std::wstring stagedOutput;
+    // 续处理时两个输入框展示当前副本，另存设置留给下次处理原件使用。
+    std::wstring customDirectory, forwardSuffix{L"_MathType"}, reverseSuffix{L"_LaTeX"};
     FileStamp publishedStamp;
     TaskHandle continuationLock;
     std::wstring install, mathInstallError;
@@ -151,6 +153,7 @@ struct App {
         if(queueImages)ImageList_Destroy(queueImages);
     }
     HWND control(int id) const { return GetDlgItem(window, id); }
+    std::wstring& newCopySuffix() {return reverseMode?reverseSuffix:forwardSuffix;}
     void set(int id, const std::wstring& value) const { if(windowText(control(id))!=value)SetWindowTextW(control(id), value.c_str()); }
     std::wstring rebuildPreviewText() const {
         const auto sample=numberParts(rebuildFormat.values,1);
@@ -271,13 +274,13 @@ struct App {
         add(AddFolder,L"BUTTON",L"添加文件夹",BS_OWNERDRAW|WS_TABSTOP);
         add(ClearQueue,L"BUTTON",L"清空列表",BS_OWNERDRAW|WS_TABSTOP);
         add(Existing,L"STATIC",L"0 个文件",SS_ENDELLIPSIS);
-        add(InstantHeading,L"STATIC",L"编号处理范围：选中的文档，未选时处理全部",SS_ENDELLIPSIS);
+        add(InstantHeading,L"STATIC",L"选中优先，未选时先处理待处理文档",SS_ENDELLIPSIS);
         add(QueueList,WC_LISTVIEWW,L"",LVS_REPORT|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|WS_TABSTOP);
         ListView_SetExtendedListViewStyle(control(QueueList),LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP|LVS_EX_INFOTIP);
         ListView_SetBkColor(control(QueueList),RGB(255,255,255));ListView_SetTextBkColor(control(QueueList),RGB(255,255,255));ListView_SetTextColor(control(QueueList),RGB(48,65,79));
         const wchar_t* columns[]={L"文档名称",L"大小",L"状态",L"移除",L"日志"};
         for(int column=0;column<5;++column){LVCOLUMNW item{};item.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_FMT;item.pszText=const_cast<wchar_t*>(columns[column]);item.cx=px(80);item.fmt=column>=3?LVCFMT_CENTER:LVCFMT_LEFT;ListView_InsertColumn(control(QueueList),column,&item);}
-        add(StageHeading,L"STATIC",L"待转换 0   完成 0   失败 0");
+        add(StageHeading,L"STATIC",L"待处理 0   完成 0   部分完成 0   失败 0");
         add(StyleHeading,L"STATIC",L"转换设置");add(ModeLabel,L"STATIC",L"正文范围");
         add(ModeBox,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
         for(const auto* mode:{L"所有正文",L"仅行内",L"仅行外"})SendMessageW(control(ModeBox),CB_ADDSTRING,0,reinterpret_cast<LPARAM>(mode));
@@ -308,8 +311,8 @@ struct App {
         add(CustomDirectory,L"BUTTON",L"指定目录",BS_AUTORADIOBUTTON);SendMessageW(control(OriginalDirectory),BM_SETCHECK,BST_CHECKED,0);
         add(DirectoryBox,L"EDIT",L"原文件所在文件夹",ES_READONLY|ES_AUTOHSCROLL);
         add(ChooseDirectory,L"BUTTON",L"浏览",BS_OWNERDRAW|WS_TABSTOP);add(NameLabel,L"STATIC",L"文件名后缀");
-        add(NameBox,L"EDIT",L"_MathType",ES_AUTOHSCROLL|WS_TABSTOP);SendMessageW(control(NameBox),EM_SETLIMITTEXT,64,0);
-        add(OutputNote,L"STATIC",L"首次另存副本，后续操作更新同一副本");
+        add(NameBox,L"EDIT",newCopySuffix().c_str(),ES_AUTOHSCROLL|WS_TABSTOP);SendMessageW(control(NameBox),EM_SETLIMITTEXT,64,0);
+        add(OutputNote,L"STATIC",L"");
         add(RebuildHeading,L"STATIC",L"编号处理设置");
         add(RebuildAdvanced,L"BUTTON",L"高级设置",BS_OWNERDRAW|WS_TABSTOP);
         add(NumberModeLabel,L"STATIC",L"处理方式");
@@ -356,7 +359,7 @@ struct App {
     }
     void updateDirectionControls() {
         for (int id : {ModeLabel,ModeBox,SizeLabel,SizeBox,SizeSpin,FollowSize,AddNumbers,NumberLabel,
-                       InstantHeading,RebuildHeading,RebuildAdvanced,NumberModeLabel,NumberModeHelp,
+                       RebuildHeading,RebuildAdvanced,NumberModeLabel,NumberModeHelp,
                        RebuildOnly,SmartNumbering,RebuildPreview,RebuildNumbers}) show(id,!reverseMode);
         for (int id : {InlineDelimiterLabel,InlineDelimiterNote,DisplayDelimiterLabel,Bracket,Dollar,KeepRightNumbersLabel,KeepRightNumbers}) show(id,reverseMode);
         set(StyleHeading,reverseMode?L"导出格式":L"转换设置");
@@ -364,7 +367,7 @@ struct App {
     }
     void setDirection(bool reverse) {
         if(batchRunning||reverseMode==reverse)return;setConversionMode(conversionMode,reverse);updateDirectionControls();
-        set(NameBox,reverse?L"_LaTeX":L"_MathType");layout();refresh();
+        layout();refresh();
         if(acceptance.interactive()&&!input.empty()&&acceptance.step==0)acceptance.advance(acceptanceView());
         InvalidateRect(control(Forward),nullptr,TRUE);InvalidateRect(control(Reverse),nullptr,TRUE);
     }
@@ -392,7 +395,7 @@ struct App {
         move(FileHeading,left,88,144,24);move(Existing,left+146,88,120,24);move(ClearQueue,middle-96,86,72,28);
         move(FilePath,left+14,136,lw-204,30);move(Choose,middle-194,134,76,32);move(AddFolder,middle-112,134,88,32);
         move(InstantHeading,left,188,lw,22);
-        const int queueTop=reverseMode?188:220;
+        const int queueTop=220;
         move(QueueList,left,queueTop,lw,height-128-queueTop);move(StageHeading,left,height-116,lw,24);
         // 总宽度不变，预留纵向滚动条，其余空间交给文档名称。
         ListView_SetColumnWidth(control(QueueList),0,px(lw)-px(52)-px(76)-px(36)-px(44)-GetSystemMetricsForDpi(SM_CXVSCROLL,dpi));
@@ -435,46 +438,80 @@ struct App {
         if(!wordDetected){if(!problem.empty())problem+=L"\r\n";problem+=L"未检测到桌面版 Word：未安装或自动化组件未注册，请安装或修复 Word。";}
         return problem;
     }
+    // 转换与编号共用这一份范围，按钮计数、环境检查和实际执行保持一致。
+    std::vector<size_t> queueTargets() const {
+        std::vector<size_t> order;
+        for(int i=-1;(i=ListView_GetNextItem(control(QueueList),i,LVNI_SELECTED))>=0;)
+            if(static_cast<size_t>(i)<documents.size())order.push_back(static_cast<size_t>(i));
+        if(order.empty())for(size_t i=0;i<documents.size();++i)if(documents[i].state==DocumentState::Pending)order.push_back(i);
+        if(order.empty())for(size_t i=0;i<documents.size();++i)order.push_back(i);
+        return order;
+    }
     void refresh() {
         if(!control(Start))return;
         acceptance.refresh();
         std::wstring why;double points{};const bool validStyle=reverseMode?validDelimiter():style(points,why);
         const bool original=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED;
-        const auto attributes=GetFileAttributesW(windowText(control(DirectoryBox)).c_str());
-        const auto suffix=windowText(control(NameBox));
-        const auto pending=std::count_if(documents.begin(),documents.end(),[](const QueuedDocument& item){return item.state==DocumentState::Pending;});
-        const bool needsOutput=std::any_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return item.output.empty()&&(!pending||item.state==DocumentState::Pending);});
-        const bool validOutput=!needsOutput||(legalName(L"document"+suffix+L".docx")&&(original||(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY))));
-        const bool wordReady=wordDetected||(reverseMode&&conversionMode==ConversionMode::Ultra&&
-            std::none_of(documents.begin(),documents.end(),[&](const QueuedDocument& item){return (!pending||item.state==DocumentState::Pending)&&legacyWordFile(item.path);}));
-        enable(Start,!batchRunning&&!documents.empty()&&wordReady&&mathDetected&&validStyle&&validOutput);
-        for(int id:{Choose,AddFolder,ClearQueue,ModeBox,FollowSize,NameBox,Forward,Reverse,FastConversion,Bracket,Dollar,OriginalDirectory,CustomDirectory,Advanced,RebuildAdvanced,RebuildOnly,SmartNumbering,KeepRightNumbersLabel,KeepRightNumbers})enable(id,!batchRunning);
+        const auto order=batchRunning?batchOrder:queueTargets();
+        const bool selected=ListView_GetSelectedCount(control(QueueList))!=0;
+        const auto copies=static_cast<size_t>(std::count_if(order.begin(),order.end(),[&](size_t i){return !documents[i].output.empty();}));
+        const bool needsOutput=copies<order.size(),copiesOnly=!order.empty()&&!needsOutput;
+        const bool editOutput=!batchRunning&&!copiesOnly;
+        for(int id:{NameBox,OriginalDirectory,CustomDirectory})enable(id,editOutput);
+        enable(ChooseDirectory,editOutput&&!original);enable(DirectoryBox,editOutput&&!original);
+        set(NameLabel,copiesOnly?L"文件名":L"文件名后缀");
+        if(copiesOnly){
+            const auto& path=documents[order.front()].output;
+            set(DirectoryBox,copies==1?parentPath(path):L"各副本所在文件夹");
+            set(NameBox,copies==1?fileName(path):L"沿用各副本文件名");
+            set(OutputNote,L"成功后更新当前副本，部分完成另存，右键可切回原件");
+        }else{
+            if(!original)set(DirectoryBox,customDirectory.empty()?L"点击「浏览」选择文件夹":customDirectory);
+            else if(order.size()==1)set(DirectoryBox,parentPath(documents[order.front()].path));
+            else set(DirectoryBox,order.empty()?L"原文件所在文件夹":L"各原文件所在文件夹");
+            set(NameBox,newCopySuffix());
+            set(OutputNote,copies?L"原件按设置另存，已有副本成功后更新":L"原件保持不变，重名时自动添加序号");
+        }
+        const auto attributes=needsOutput&&!original?GetFileAttributesW(customDirectory.c_str()):INVALID_FILE_ATTRIBUTES;
+        const bool validOutput=!needsOutput||(legalName(L"document"+newCopySuffix()+L".docx")&&(original||(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY))));
+        const bool needsWord=std::any_of(order.begin(),order.end(),[&](size_t i){return legacyWordFile(documents[i].path);});
+        const bool wordReady=wordDetected||(reverseMode&&conversionMode==ConversionMode::Ultra&&!needsWord);
+        enable(Start,!batchRunning&&!order.empty()&&wordReady&&mathDetected&&validStyle&&validOutput);
+        for(int id:{Choose,AddFolder,ClearQueue,ModeBox,FollowSize,Forward,Reverse,FastConversion,Bracket,Dollar,Advanced,RebuildAdvanced,RebuildOnly,SmartNumbering,KeepRightNumbersLabel,KeepRightNumbers})enable(id,!batchRunning);
         if(conversionMode==ConversionMode::Ultra)for(int id:{ModeBox,FollowSize,Advanced})enable(id,false);
-        enable(ChooseDirectory,!batchRunning&&!original);enable(DirectoryBox,!batchRunning&&!original);
         const bool fixed=SendMessageW(control(FollowSize),CB_GETCURSEL,0,0)==1;
         show(SizeBox,!reverseMode&&fixed);show(SizeSpin,!reverseMode&&fixed);enable(SizeBox,!batchRunning&&fixed);enable(SizeSpin,!batchRunning&&fixed);
         enable(AddNumbers,!batchRunning&&SendMessageW(control(ModeBox),CB_GETCURSEL,0,0)!=1);
         show(Stop,batchRunning);enable(Stop,batchRunning&&!closePending&&!batchStopping);
         show(Progress,batchRunning);
-        enable(RebuildNumbers,!reverseMode&&!batchRunning&&!documents.empty());
-        set(Start,(pending||!batchStarted?L"开始转换":L"继续转换")+(documents.empty()?std::wstring():L"（"+std::to_wstring(pending?static_cast<size_t>(pending):documents.size())+L"）"));
+        enable(RebuildNumbers,!reverseMode&&!batchRunning&&!order.empty()&&validOutput&&(wordDetected||!needsWord));
+        const auto count=order.empty()?std::wstring():L"（"+std::to_wstring(order.size())+L"）";
+        set(Start,(copiesOnly?L"继续转换":L"开始转换")+count);
+        set(RebuildNumbers,L"编号处理"+count);
+        if(batchRunning)set(InstantHeading,L"本批次已确定 "+std::to_wstring(order.size())+L" 份文档");
+        else if(order.empty())set(InstantHeading,L"选中优先，未选时先处理待处理文档");
+        else {
+            const auto source=selected?L"已选中":documents[order.front()].state==DocumentState::Pending?L"待处理":L"全部";
+            set(InstantHeading,std::wstring(source)+L" "+std::to_wstring(order.size())+L" 份  ·  原件 "+std::to_wstring(order.size()-copies)+L" 份，续处理副本 "+std::to_wstring(copies)+L" 份");
+        }
         if(!batchRunning&&!run.summary){
             if(!mathDetected||!wordReady)set(Status,environmentProblem());else if(documents.empty())set(Status,L"就绪 · 请添加文档");
             else if(!validStyle)set(Status,reverseMode?L"请选择行外定界符":why);else if(!validOutput)set(Status,L"请设置有效的输出位置和名称");else set(Status,L"准备就绪");
         }
     }
     void redrawCounts() {
-        size_t pending{},done{},errors{};for(const auto& item:documents){pending+=item.state==DocumentState::Pending;done+=item.state==DocumentState::Complete||item.state==DocumentState::Partial;errors+=item.state==DocumentState::Failed;}
-        set(Existing,std::to_wstring(documents.size())+L" 个文件");set(StageHeading,L"待转换 "+std::to_wstring(pending)+L"    完成 "+std::to_wstring(done)+L"    失败 "+std::to_wstring(errors));
+        size_t pending{},done{},partial{},errors{},cancelled{};
+        for(const auto& item:documents){
+            pending+=item.state==DocumentState::Pending;done+=item.state==DocumentState::Complete;
+            partial+=item.state==DocumentState::Partial;errors+=item.state==DocumentState::Failed;cancelled+=item.state==DocumentState::Cancelled;
+        }
+        set(Existing,std::to_wstring(documents.size())+L" 个文件");
+        set(StageHeading,L"待处理 "+std::to_wstring(pending)+L"   完成 "+std::to_wstring(done)+L"   部分完成 "+std::to_wstring(partial)+L"   失败 "+std::to_wstring(errors)+(cancelled?L"   已取消 "+std::to_wstring(cancelled):L""));
     }
     void startRebuild() {
         if(batchRunning||reverseMode)return;
-        std::vector<size_t> order;
-        for(int i=-1;(i=ListView_GetNextItem(control(QueueList),i,LVNI_SELECTED))>=0;)
-            order.push_back(static_cast<size_t>(i));
-        if(order.empty())for(size_t i=0;i<documents.size();++i)order.push_back(i);
         instantAction=InstantAction::RebuildNumbers;
-        beginBatch(std::move(order));
+        beginBatch(queueTargets());
     }
     void launchInstant() {
         std::vector<std::wstring> arguments{L"--worker-convert",input,output,resultReport,L"paragraph",stopFile};
@@ -496,8 +533,10 @@ struct App {
     }
     void updateRow(size_t index) {
         const auto& document=documents.at(index);
-        auto value=fileName(document.path);ListView_SetItemText(control(QueueList),static_cast<int>(index),0,value.data());
-        wchar_t bytes[48]{};swprintf_s(bytes,document.bytes>=1024*1024?L"%.1f MB":L"%.0f KB",document.bytes>=1024*1024?document.bytes/1048576.0:std::max(1.0,document.bytes/1024.0));
+        auto value=document.output.empty()?fileName(document.path):L"【副本】"+fileName(document.output);ListView_SetItemText(control(QueueList),static_cast<int>(index),0,value.data());
+        const auto& stamp=document.outputStamp;
+        const auto size=stamp.valid?(static_cast<ULONGLONG>(stamp.value.nFileSizeHigh)<<32)|stamp.value.nFileSizeLow:document.bytes;
+        wchar_t bytes[48]{};swprintf_s(bytes,size>=1024*1024?L"%.1f MB":L"%.0f KB",size>=1024*1024?size/1048576.0:std::max(1.0,size/1024.0));
         ListView_SetItemText(control(QueueList),static_cast<int>(index),1,bytes);
         const std::wstring state=unverifiedMode(document.mode)&&(document.state==DocumentState::Complete||document.state==DocumentState::Partial)?std::wstring(document.state==DocumentState::Complete?L"完成·":L"部分·")+conversionModeLabel(document.mode):document.state==DocumentState::Complete&&!document.warnings.empty()?L"完成·提醒":DocumentStates[static_cast<int>(document.state)];
         ListView_SetItemText(control(QueueList),static_cast<int>(index),2,const_cast<wchar_t*>(state.c_str()));
@@ -517,7 +556,7 @@ struct App {
             auto label=fileName(resolved);LVITEMW row{};row.mask=LVIF_TEXT|LVIF_IMAGE;row.iItem=static_cast<int>(documents.size()-1);row.pszText=label.data();row.iImage=0;
             ListView_InsertItem(control(QueueList),&row);updateRow(documents.size()-1);
         }
-        if(!documents.empty()){input=documents.front().path;if(SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED)set(DirectoryBox,parentPath(input));}
+        if(!documents.empty())input=documents.front().path;
         run.summary=false;redrawCounts();refresh();if(skipped)set(Status,L"已跳过 "+std::to_wstring(skipped)+L" 个重复或不支持的文件");
     }
     void chooseInput(const std::wstring& path) {
@@ -544,8 +583,10 @@ struct App {
         batchElapsed=GetTickCount64()-batchStarted;batchRunning=false;KillTimer(window,4);updateElapsed();animateProgress(false);
         run.summary=true;redrawCounts();refresh();
         const bool hasFailures=std::any_of(batchOrder.begin(),batchOrder.end(),[&](size_t index){return documents[index].state==DocumentState::Failed;});
+        const auto partial=std::count_if(batchOrder.begin(),batchOrder.end(),[&](size_t index){return documents[index].state==DocumentState::Partial;});
         if(batchStopping)set(Status,L"已停止");
         else if(hasFailures)set(Status,L"批次完成 · 有处理失败，点击查看详情");
+        else if(partial)set(Status,L"部分完成 "+std::to_wstring(partial)+L" 份 · 请查看详情");
         else if(instantAction!=InstantAction::None){
             set(Status,batchOrder.size()==1&&!run.instantSummary.empty()?run.instantSummary:std::wstring(instantLabel(instantAction))+L" · 批次完成");
         }else set(Status,unverifiedMode(conversionMode)?L"批次完成 · "+std::wstring(conversionModeLabel(conversionMode))+L"输出未经核验":L"批次完成");
@@ -560,7 +601,7 @@ struct App {
         const bool immediate=instantAction!=InstantAction::None;
         document.mode=immediate?ConversionMode::Standard:conversionMode;const bool ultra=document.mode==ConversionMode::Ultra;
         document.state=DocumentState::Running;document.error.clear();document.trace.clear();document.problems.clear();document.interrupted={};document.warnings.clear();document.layoutChecked=false;document.exitCode=STILL_ACTIVE;run.lastStage=L"准备任务";document.stage.clear();
-        document.instantSummary.clear();
+        document.instantSummary.clear();document.conversionSummary.clear();
         SYSTEMTIME started{};GetLocalTime(&started);wchar_t time[40]{};swprintf_s(time,L"%04d-%02d-%02d %02d:%02d:%02d",started.wYear,started.wMonth,started.wDay,started.wHour,started.wMinute,started.wSecond);
         document.context=L"程序："+executable+L"\r\n开始时间："+time+L"\r\n";
         if(immediate){
@@ -579,9 +620,9 @@ struct App {
         try{
             newTask();
             if(document.output.empty()){
-                const auto directory=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED?parentPath(input):windowText(control(DirectoryBox));
+                const auto directory=SendMessageW(control(OriginalDirectory),BM_GETCHECK,0,0)==BST_CHECKED?parentPath(input):customDirectory;
                 const auto name=fileName(input);const auto dot=name.find_last_of(L'.');
-                output=freshOutput(directory,name.substr(0,dot)+windowText(control(NameBox))+name.substr(dot),input);
+                output=freshOutput(directory,name.substr(0,dot)+newCopySuffix()+name.substr(dot),input);
                 document.context+=L"输出候选："+output+L"\r\n";
             }else{
                 // 续处理全程只读锁住已交付的副本，直到下一份结果可提交。
@@ -633,10 +674,8 @@ struct App {
     }
     void startConversion() {
         if(!IsWindowEnabled(control(Start)))return;
-        std::vector<size_t> order;for(size_t i=0;i<documents.size();++i)if(documents[i].state==DocumentState::Pending)order.push_back(i);
-        if(order.empty())for(size_t i=0;i<documents.size();++i)order.push_back(i);
         instantAction=InstantAction::None;
-        beginBatch(std::move(order));
+        beginBatch(queueTargets());
     }
     void beginBatch(std::vector<size_t> order) {
         if(batchRunning||order.empty())return;
@@ -688,7 +727,14 @@ struct App {
                 if(!stagedOutput.empty()){
                     require(sameFile(fileStamp(document.output),document.outputStamp),"处理期间工作副本已被移动或替换，本次结果未写入。");
                     releaseContinuation();
-                    require(MoveFileExW(stagedOutput.c_str(),document.output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,"无法更新工作副本。请关闭结果文档，并检查保存目录的写入权限。");
+                    // 续处理只完成部分目标时单独交付，避免覆盖之前可用的完整结果。
+                    if(run.outcome==L"PARTIAL"){
+                        const auto name=fileName(document.output);const auto dot=name.find_last_of(L'.');
+                        const auto partial=freshOutput(parentPath(document.output),name.substr(0,std::min<size_t>(dot,160))+L"_部分完成"+name.substr(dot),document.output);
+                        require(MoveFileExW(stagedOutput.c_str(),partial.c_str(),MOVEFILE_WRITE_THROUGH)!=0,"无法另存部分完成的副本，上次结果已保留。");
+                        document.context+=L"上次副本已保留："+document.output+L"\r\n";
+                        document.output=partial;
+                    }else require(MoveFileExW(stagedOutput.c_str(),document.output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,"无法更新工作副本。请关闭结果文档，并检查保存目录的写入权限。");
                     output=document.output;
                 }else document.output=output;
                 document.outputStamp=publishedStamp;
@@ -701,6 +747,10 @@ struct App {
         if(!run.workerFailed&&!cancelled&&!run.instantSummary.empty()){
             document.instantSummary=run.instantSummary;
             document.context+=run.instantSummary+L"\r\n";
+        }
+        if(!run.workerFailed&&!cancelled&&instantAction==InstantAction::None){
+            document.conversionSummary=conversionSummary(run);
+            document.context+=document.conversionSummary+L"\r\n";
         }
         document.state=cancelled?DocumentState::Cancelled:run.workerFailed?DocumentState::Failed:run.outcome==L"PARTIAL"?DocumentState::Partial:DocumentState::Complete;
         document.error=run.error;document.stage=run.lastStage;document.exitCode=code;
@@ -740,7 +790,7 @@ struct App {
             std::vector<std::wstring> paths;WIN32_FIND_DATAW entry{};const auto search=FindFirstFileW((directory+L"\\*.doc*").c_str(),&entry);
             if(search!=INVALID_HANDLE_VALUE){do{if(!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&supportedWordFile(entry.cFileName))paths.push_back(directory+L"\\"+entry.cFileName);}while(FindNextFileW(search,&entry));FindClose(search);}
             std::sort(paths.begin(),paths.end(),[](const auto& a,const auto& b){return _wcsicmp(a.c_str(),b.c_str())<0;});addInputs(paths);
-        }else{set(DirectoryBox,directory);CheckRadioButton(window,OriginalDirectory,CustomDirectory,CustomDirectory);refresh();}
+        }else{customDirectory=directory;CheckRadioButton(window,OriginalDirectory,CustomDirectory,CustomDirectory);refresh();}
     }
     void openDocument(int index) {
         if(index<0||static_cast<size_t>(index)>=documents.size())return;const auto& item=documents[static_cast<size_t>(index)];
@@ -797,8 +847,17 @@ struct App {
         if(index<0||static_cast<size_t>(index)>=documents.size())return;
         ListView_SetItemState(control(QueueList),index,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
         const auto menu=CreatePopupMenu();require(menu!=nullptr,"Create document context menu");AppendMenuW(menu,MF_STRING,1,L"转换详情");
+        auto& item=documents[static_cast<size_t>(index)];
+        if(!batchRunning&&!item.output.empty())AppendMenuW(menu,MF_STRING,2,L"从原件重新处理（保留已存副本）");
         const auto command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,window,nullptr);DestroyMenu(menu);
         if(command==1)showDetails(index);
+        if(command==2&&!batchRunning){
+            item=QueuedDocument{item.path,L"",L"",item.bytes,DocumentState::Pending};
+            ListView_SetItemState(control(QueueList),-1,0,LVIS_SELECTED);
+            ListView_SetItemState(control(QueueList),index,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+            updateRow(static_cast<size_t>(index));run.summary=false;redrawCounts();refresh();
+            set(Status,L"已切回原件，点击操作按钮另存新副本");
+        }
     }
     static EquationNumbering advancedNumbering(HWND dialog) {
         EquationNumbering settings;settings.custom=IsDlgButtonChecked(dialog,221)==BST_CHECKED;
@@ -1372,16 +1431,24 @@ static LRESULT CALLBACK windowProc(HWND window,UINT message,WPARAM wparam,LPARAM
             else if(id==ChooseDirectory&&notification==BN_CLICKED)app->selectDirectory();
             else if(id==Start&&notification==BN_CLICKED)app->startConversion();else if(id==Stop&&notification==BN_CLICKED)app->stop();
             else if(((id==ModeBox||id==FollowSize||id==AddNumbers)&&notification==CBN_SELCHANGE)||((id==OriginalDirectory||id==CustomDirectory)&&notification==BN_CLICKED)){if(id==FollowSize)app->layout();app->refresh();}
-            else if(((id==ModeBox||id==FollowSize||id==AddNumbers)&&notification==CBN_EDITCHANGE)||((id==SizeBox||id==NameBox)&&notification==EN_CHANGE))app->refresh();
+            else if(id==NameBox&&notification==EN_CHANGE&&IsWindowEnabled(app->control(NameBox))){
+                const auto suffix=windowText(app->control(NameBox));
+                if(suffix!=app->newCopySuffix()){app->newCopySuffix()=suffix;app->refresh();}
+            }
+            else if(((id==ModeBox||id==FollowSize||id==AddNumbers)&&notification==CBN_EDITCHANGE)||(id==SizeBox&&notification==EN_CHANGE))app->refresh();
             else if(id==OpenReport&&notification==BN_CLICKED){int index=ListView_GetNextItem(app->control(QueueList),-1,LVNI_SELECTED);if(index<0&&!app->documents.empty())index=0;app->showDetails(index);}
             else if(notification==BN_CLICKED&&(id==OpenOutput||id==OpenFolder)){const auto path=id==OpenOutput?app->output:parentPath(app->output);
                 require(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32,"Open verified result");}return 0;}
         case WM_NOTIFY:{auto header=reinterpret_cast<NMHDR*>(lparam);
             if(header->idFrom==QueueList){
+                if(header->code==LVN_ITEMCHANGED&&!app->batchRunning){
+                    const auto change=reinterpret_cast<NMLISTVIEW*>(lparam);
+                    if((change->uOldState^change->uNewState)&LVIS_SELECTED)app->refresh();
+                }
                 if(header->code==NM_CLICK){const auto click=reinterpret_cast<NMITEMACTIVATE*>(lparam);if(click->iSubItem==3)app->removeDocument(click->iItem);else if(click->iSubItem==4)app->showDetails(click->iItem);}
                 if(header->code==NM_DBLCLK){const auto click=reinterpret_cast<NMITEMACTIVATE*>(lparam);if(click->iSubItem<3)app->openDocument(click->iItem);}
                 if(header->code==LVN_KEYDOWN){const auto key=reinterpret_cast<NMLVKEYDOWN*>(lparam);if(key->wVKey==VK_DELETE){for(int i=static_cast<int>(app->documents.size())-1;i>=0;--i)if(ListView_GetItemState(app->control(QueueList),i,LVIS_SELECTED))app->removeDocument(i);}else if(key->wVKey==VK_RETURN)app->openDocument(ListView_GetNextItem(app->control(QueueList),-1,LVNI_SELECTED));}
-                if(header->code==LVN_GETINFOTIPW){auto tip=reinterpret_cast<NMLVGETINFOTIPW*>(lparam);if(tip->iItem>=0&&static_cast<size_t>(tip->iItem)<app->documents.size()){const auto& item=app->documents[static_cast<size_t>(tip->iItem)];const auto text=item.path+(item.error.empty()?L"":L"\r\n"+item.error);wcsncpy_s(tip->pszText,static_cast<size_t>(tip->cchTextMax),text.c_str(),_TRUNCATE);}return 0;}
+                if(header->code==LVN_GETINFOTIPW){auto tip=reinterpret_cast<NMLVGETINFOTIPW*>(lparam);if(tip->iItem>=0&&static_cast<size_t>(tip->iItem)<app->documents.size()){const auto& item=app->documents[static_cast<size_t>(tip->iItem)];const auto text=L"原件："+item.path+(item.output.empty()?L"":L"\r\n当前副本："+item.output)+(item.error.empty()?L"":L"\r\n"+item.error);wcsncpy_s(tip->pszText,static_cast<size_t>(tip->cchTextMax),text.c_str(),_TRUNCATE);}return 0;}
                 if(header->code==NM_CUSTOMDRAW){auto draw=reinterpret_cast<NMLVCUSTOMDRAW*>(lparam);if(draw->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT)return CDRF_NOTIFYSUBITEMDRAW;
                     if(draw->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)&&draw->iSubItem==4){draw->clrText=RGB(9,126,132);return CDRF_NEWFONT;}
                     if(draw->nmcd.dwDrawStage==(CDDS_ITEMPREPAINT|CDDS_SUBITEM)&&draw->iSubItem==2&&draw->nmcd.dwItemSpec<app->documents.size()){const auto state=app->documents[draw->nmcd.dwItemSpec].state;draw->clrText=state==DocumentState::Failed?RGB(184,63,63):state==DocumentState::Partial?RGB(163,113,35):state==DocumentState::Complete?RGB(17,129,124):RGB(104,120,133);return CDRF_NEWFONT;}}
@@ -1396,7 +1463,7 @@ static LRESULT CALLBACK windowProc(HWND window,UINT message,WPARAM wparam,LPARAM
         case WorkerLog:{std::unique_ptr<std::string> log(reinterpret_cast<std::string*>(lparam));app->documents.at(app->batchOrder.at(app->batchPosition)).trace=std::move(*log);return 0;}
         case WorkerDone:app->done(static_cast<DWORD>(wparam));return 0;
         case BeginInput:
-            if(app->acceptance.batch){app->addInputs(app->acceptance.inputs);app->set(NameBox,app->reverseMode?L"_LaTeX":L"_MathType");app->acceptance.readyBatch(app->acceptanceView());}
+            if(app->acceptance.batch){app->addInputs(app->acceptance.inputs);app->acceptance.readyBatch(app->acceptanceView());}
             else app->chooseInput(app->input);return 0;
         case NextDocument:app->nextDocument();return 0;
         case WM_TIMER:

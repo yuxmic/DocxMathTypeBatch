@@ -33,12 +33,7 @@ void assetPart(IOpcFactory* factory,IOpcPartSet* parts,const std::wstring& path,
 
 #include "ultra_source.h"
 long numberWidth(IXMLDOMDocument2* document){require(!select(document,L"//w:instrText[contains(.,'MTEqn')] | //w:fldSimple[contains(@w:instr,'MTEqn')]"),"ULTRA_EXISTING_NUMBERS");auto sections=nodes(document,L"//w:sectPr");require(sections.size()==1,"ULTRA_SINGLE_SECTION_REQUIRED");auto columns=select(sections[0].Get(),L"w:cols");require(!columns||attribute(columns.Get(),L"w:num",L"1")==L"1","ULTRA_SINGLE_COLUMN_REQUIRED");auto page=select(sections[0].Get(),L"w:pgSz"),margin=select(sections[0].Get(),L"w:pgMar");require(page&&margin,"ULTRA_PAGE_SIZE_REQUIRED");return std::stol(attribute(page.Get(),L"w:w"))-std::stol(attribute(margin.Get(),L"w:left",L"0"))-std::stol(attribute(margin.Get(),L"w:right",L"0"))-std::stol(attribute(margin.Get(),L"w:gutter",L"0"));}
-void layout(IXMLDOMDocument2* document,IXMLDOMNode* p,const std::wstring& alignment,long width,IXMLDOMNode* prepared=nullptr){auto props=select(p,L"w:pPr");if(!props){props=importXml(document,L"<w:pPr/>");ComPtr<IXMLDOMNode> first;check(p->get_firstChild(&first),"First paragraph node");check(p->insertBefore(props.Get(),Value(first.Get()).v,nullptr),"Insert paragraph properties");}
-    for(auto& child:nodes(props.Get(),width?L"w:jc | w:tabs | w:ind":L"w:jc"))check(props->removeChild(child.Get(),nullptr),"Replace ultra layout property");
-    if(prepared){for(auto& child:nodes(prepared,L"*"))append(props.Get(),ultraClone(child.Get()).Get());return;}
-    if(width)appendXml(document,props.Get(),L"<w:tabs><w:tab w:val='center' w:pos='"+std::to_wstring(width/2)+L"'/><w:tab w:val='right' w:pos='"+std::to_wstring(width)+L"'/></w:tabs>");
-    appendXml(document,props.Get(),L"<w:jc w:val='"+(width?std::wstring(L"left"):alignment)+L"'/>");
-}
+#include "package_layout.h"
 std::wstring fieldXmlText(const std::wstring& value){
     std::wstring text;
     for(wchar_t ch:value){
@@ -89,7 +84,7 @@ void requireEditablePackage(IOpcFactory* factory,IOpcPartSet* parts){
     }
 }
 #include "instant_package.h"
-void erasePackageNumbers(IOpcPartSet* parts,std::vector<InstantStory>& stories,InstantResult& result,bool forExport){
+void erasePackageNumbers(IOpcPartSet* parts,std::vector<InstantStory>& stories,InstantResult& result,const ExportedFormulas* exported){
     instantIndex(stories.front());
     // 脚注、尾注、页眉页脚等也可能保存对正文编号的引用，从文档部件类型查找。
     ComPtr<IOpcPartEnumerator> all;check(parts->GetEnumerator(&all),"Enumerate immediate processing package parts");
@@ -106,7 +101,8 @@ void erasePackageNumbers(IOpcPartSet* parts,std::vector<InstantStory>& stories,I
             stories.push_back({part,partXml(part.Get())});instantIndex(stories.back());
         }
     }
-    instantEraseNumbers(stories,result,forExport);
+    if(exported)restrictExportNumbers(stories,*exported,result);
+    instantEraseNumbers(stories,result,exported!=nullptr);
 }
 std::wstring stylesheetPath(){std::wstring path(32768,L'\0');DWORD length=static_cast<DWORD>(path.size()*sizeof(wchar_t));require(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Office\\ClickToRun\\Configuration",L"InstallationPath",RRF_RT_REG_SZ,nullptr,path.data(),&length)==ERROR_SUCCESS,"OFFICE_OMML_TRANSFORM_MISSING");path.resize(wcslen(path.c_str()));return path+L"\\root\\Office16\\OMML2MML.XSL";}
 void checkCancelled(const UltraOptions& options){taskPulse();require(!taskCancelled()&&(options.stopFile.empty()||GetFileAttributesW(options.stopFile.c_str())==INVALID_FILE_ATTRIBUTES),"TASK_CANCELLED");}
@@ -195,11 +191,11 @@ UltraResult convertUltra(MathTypeApi& api,const std::wstring& candidate,const Ul
         for(size_t i=selected.size();i-->0;)if(replacements[i]){checkCancelled(options);auto paragraph=replaceCandidate(document.Get(),selected[i],replacements[i].Get());if(selected[i].display)displayParagraphs[i]=std::move(paragraph);}
         auto numberTemplate=importXml(document.Get(),L"<root/>");if(width)number(document.Get(),numberTemplate.Get(),1);
         const auto tabTemplate=importXml(document.Get(),L"<w:r><w:tab/></w:r>");
-        std::map<std::wstring,ComPtr<IXMLDOMNode>> layouts;
+        auto stylesPart=width?findPart(factory.Get(),parts.Get(),L"/word/styles.xml"):ComPtr<IOpcPart>();
+        const ParagraphIndents indents(stylesPart?partXml(stylesPart.Get()).Get():nullptr);
         for(size_t i=0;i<selected.size();++i)if(displayParagraphs[i]){
-            const auto alignment=width?std::wstring(L"left"):selected[i].alignment;auto& prepared=layouts[alignment];
-            if(!prepared){auto sample=importXml(document.Get(),L"<w:p/>");layout(document.Get(),sample.Get(),alignment,width);prepared=select(sample.Get(),L"w:pPr");}
-            auto& paragraph=displayParagraphs[i];layout(document.Get(),paragraph.Get(),alignment,width,prepared.Get());
+            auto& paragraph=displayParagraphs[i];
+            layout(document.Get(),paragraph.Get(),selected[i].alignment,width,width?indents.resolve(paragraph.Get()):EquationMargins{});
             if(width){auto tab=ultraClone(tabTemplate.Get());check(paragraph->insertBefore(tab.Get(),Value(replacements[i].Get()).v,nullptr),"Center ultra equation");append(paragraph.Get(),ultraClone(tabTemplate.Get()).Get());
                 auto group=ultraClone(numberTemplate.Get());auto value=select(group.Get(),L"w:fldSimple/w:r/w:instrText");const auto text=std::to_wstring(++result.numbersAdded);check(value->put_text(Value(text.c_str()).v.bstrVal),"Set cached ultra number");for(auto& child:nodes(group.Get(),L"*"))append(paragraph.Get(),child.Get());}
         }
@@ -209,7 +205,7 @@ UltraResult convertUltra(MathTypeApi& api,const std::wstring& candidate,const Ul
     }if(taskShared)InterlockedExchange(&taskShared->mathReady,0);std::puts("UI_PHASE TERMINATING_MATHTYPE");require(api.term()==0,"Terminate ultra MathType API");api.initialized=false;return result;
 }
 static bool processNumberPackage(const std::wstring& candidate,const InstantOptions& options,InstantResult& result,
-                                 std::unique_ptr<ConversionCheckpoint>* exportCopy){
+                                 const ExportedFormulas* exported){
     if(options.action!=InstantAction::RemoveNumbers&&options.action!=InstantAction::AddRightNumbers&&options.action!=InstantAction::RebuildNumbers)return false;
     check(OleInitialize(nullptr),"Initialize instant DOCX processing");struct Apartment{~Apartment(){OleUninitialize();}} apartment;
     ComPtr<IOpcFactory> factory;ComPtr<IStream> input;ComPtr<IOpcPackage> package;ComPtr<IOpcPartSet> parts;
@@ -223,20 +219,15 @@ static bool processNumberPackage(const std::wstring& candidate,const InstantOpti
     if(options.action==InstantAction::RebuildNumbers){
         std::puts("UI_PHASE REBUILD_NUMBERS");
         auto* document=stories.front().document.Get();
-        ComPtr<IOpcPart> stylesPart;
-        ComPtr<IXMLDOMDocument2> styles;
-        auto loadStyles=[&]{
-            stylesPart=findPart(factory.Get(),parts.Get(),L"/word/styles.xml");
-            if(stylesPart)styles=partXml(stylesPart.Get());
-        };
+        auto stylesPart=findPart(factory.Get(),parts.Get(),L"/word/styles.xml");
+        auto styles=stylesPart?partXml(stylesPart.Get()):ComPtr<IXMLDOMDocument2>();
         if(options.recognizeHeadings){
-            loadStyles();auto listsPart=findPart(factory.Get(),parts.Get(),L"/word/numbering.xml");
+            auto listsPart=findPart(factory.Get(),parts.Get(),L"/word/numbering.xml");
             auto lists=listsPart?partXml(listsPart.Get()):ComPtr<IXMLDOMDocument2>();
             rebuildHeadingBreaks(document,styles.Get(),lists.Get(),options.numbering,result);
         }
-        const bool hasBreaks=rebuildRightNumbers(document,result,options.numbering);
+        const bool hasBreaks=rebuildRightNumbers(document,result,options.numbering,styles.Get());
         if(hasBreaks){
-            if(!options.recognizeHeadings)loadStyles();
             if(styles){
                 auto sectionStyle=select(styles.Get(),L"/w:styles/w:style[@w:type='character' and (w:name/@w:val='MTEquationSection' or @w:styleId='MTEquationSection')]");
                 if(!sectionStyle){
@@ -256,53 +247,25 @@ static bool processNumberPackage(const std::wstring& candidate,const InstantOpti
         auto styles=stylePart?partXml(stylePart.Get()):ComPtr<IXMLDOMDocument2>();
         if(!instantAddNumbers(stories.front(),options.numbering,result,styles.Get()))return false;
     }else{
-        erasePackageNumbers(parts.Get(),stories,result,exportCopy!=nullptr);
+        erasePackageNumbers(parts.Get(),stories,result,exported);
     }
     checkCancelled({});
     if(result.changed||result.chapterBreaks||result.removedBreaks||result.hiddenChanged){
         if(options.action!=InstantAction::RemoveNumbers&&(result.changed||result.chapterBreaks||result.removedBreaks))numberProperties(factory.Get(),package.Get(),parts.Get(),L"instant"+std::to_wstring(GetTickCount64()),options.numbering);
         for(const auto& story:stories)if(story.changed)writeXml(story.part.Get(),story.document.Get());
         stories.clear();parts.Reset();
-        if(exportCopy)*exportCopy=std::make_unique<ConversionCheckpoint>(candidate,L".unnumbered.docx");
-        writePrivatePackage(factory.Get(),package,input,exportCopy?(*exportCopy)->path:candidate);
+        writePrivatePackage(factory.Get(),package,input,candidate);
     }
     return true;
 }
 bool processInstantPackage(const std::wstring& candidate,const InstantOptions& options,InstantResult& result){
     return processNumberPackage(candidate,options,result,nullptr);
 }
-std::unique_ptr<ConversionCheckpoint> unnumberedExportCopy(const std::wstring& candidate){
-    std::unique_ptr<ConversionCheckpoint> copy;InstantResult result;
-    processNumberPackage(candidate,{InstantAction::RemoveNumbers},result,&copy);
-    return copy;
+InstantResult removeExportedNumbers(const std::wstring& candidate,const ExportedFormulas& exported){
+    InstantResult result;
+    if(!exported.empty())processNumberPackage(candidate,{InstantAction::RemoveNumbers},result,&exported);
+    return result;
 }
-void ultraXmlSelfTest(){
-    auto document=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p><w:pPr><w:jc w:val='left'/></w:pPr><m:oMathPara><m:oMathParaPr><m:jc m:val='center'/></m:oMathParaPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p><w:sectPr><w:pgSz w:w='10000'/><w:pgMar w:left='1000' w:right='1000'/></w:sectPr></w:body></w:document>");
-    check(document->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Test ultra namespaces");UltraResult scan;auto chosen=candidates(document.Get(),scan);
-    require(chosen.size()==1&&chosen[0].alignment==L"center"&&scan.remaining==1,"Capture original OMML alignment and count");
-    layout(document.Get(),chosen[0].paragraph.Get(),chosen[0].alignment,0);require(nodeText(select(chosen[0].paragraph.Get(),L"w:pPr/w:jc/@w:val").Get())==L"center","Unnumbered equation retains center alignment");
-    require(numberWidth(document.Get())==8000,"Number width prepared before generating assets");appendXml(document.Get(),select(document.Get(),L"/w:document/w:body").Get(),L"<w:sectPr/>");bool rejected{};try{numberWidth(document.Get());}catch(const std::exception&){rejected=true;}require(rejected,"Reject multi-section numbering before conversion");
-    // 编号合并导入后仍产生原来的九个相邻节点，计数与位置直接复用候选扫描。
-    const auto before=nodes(chosen[0].paragraph.Get(),L"*").size();number(document.Get(),chosen[0].paragraph.Get(),7);
-    require(nodes(chosen[0].paragraph.Get(),L"*").size()==before+9&&nodeText(select(chosen[0].paragraph.Get(),L"w:fldSimple/w:r/w:instrText").Get())==L"7","Append complete equation number once");
-    ultraSourceSelfTest();
-    instantXmlSelfTest();
-    // 同段的简式 EMBED 可展开，普通域里的对象须保留。跨格式定界符只改两端。
-    const std::wstring ole=L"<w:object><o:OLEObject ProgID='Equation.DSMT4' Type='Embed' r:id='rId1'/></w:object>";
-    auto reverseDoc=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p>"
-        L"<w:r><w:t>\\</w:t><w:t>(</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>x</w:t></w:r><w:r><w:t>\\) B </w:t></w:r>"
-        L"<w:fldSimple w:instr='EMBED Equation.DSMT4'><w:r>"+ole+L"</w:r></w:fldSimple>"
-        L"<w:r><w:fldChar w:fldCharType='begin'/><w:instrText>IF condition</w:instrText><w:fldChar w:fldCharType='separate'/>"+ole+
-        L"<w:fldChar w:fldCharType='end'/></w:r></w:p></w:body></w:document>");
-    check(reverseDoc->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Reverse test namespaces");
-    auto objects=reverseObjects(reverseDoc.Get());auto existing=candidates(reverseDoc.Get(),scan,L"/w:document/w:body/*",true);
-    require(objects.size()==2&&objects[0].safe&&!objects[0].unresolvedField&&objects[1].unresolvedField&&existing.size()==1,"Select simple EMBED and preserve ordinary field");
-    normalizeReverseDelimiters(existing.front(),false);replaceReverseObject(importXml(reverseDoc.Get(),L"<w:t/>").Get(),objects.front(),L"$y$");
-    require(nodes(reverseDoc.Get(),L"//o:OLEObject").size()==1&&!select(reverseDoc.Get(),L"//w:fldSimple")&&select(reverseDoc.Get(),L"//w:r[w:t='x']/w:rPr/w:i"),"Keep field result and mixed TeX formatting");
-    std::wstring visible;for(const auto& t:nodes(reverseDoc.Get(),L"//w:t"))visible+=nodeText(t.Get());
-    require(visible==L"$x$ B $y$","Replace only the selected object and delimiters");
-    appendXml(reverseDoc.Get(),select(reverseDoc.Get(),L"//w:body").Get(),L"<w:p><w:fldSimple w:instr='EMBED Equation.DSMT4'><w:r>"+ole+L"</w:r></w:fldSimple><w:r><w:t>   (27)</w:t></w:r></w:p>");
-    InstantStory story{{},reverseDoc};InstantResult removed;instantManuals(story,removed,true);
-    require(removed.changed==1&&!select(reverseDoc.Get(),L"//w:t[contains(.,'(27)')]")&&select(reverseDoc.Get(),L"//w:fldSimple/w:r/w:object"),"Clear manual number following simple EMBED before export");
-    std::puts("ULTRA_XML_SELF_TEST_PASSED");
-}
+#ifdef DOCX_MATH_XML_TESTS
+#include "test_package_xml.h"
+#endif

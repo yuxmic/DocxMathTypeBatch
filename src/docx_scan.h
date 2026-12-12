@@ -155,6 +155,9 @@ inline bool escapedAt(const ScanRangeContext& document, long position, long boun
 enum class TokenKind { Dollar, DoubleDollar, BracketOpen, BracketClose, ParenOpen, ParenClose, RepairedBracketOpen, AmbiguousDollars, EmptyDisplay };
 struct Token { Span span; TokenKind kind; };
 
+inline bool dollarMarker(TokenKind kind){
+    return kind==TokenKind::Dollar||kind==TokenKind::DoubleDollar||kind==TokenKind::AmbiguousDollars||kind==TokenKind::EmptyDisplay;
+}
 inline bool hasTexMarkers(const std::wstring& source) {
     return source.find(L'$') != std::wstring::npos || source.find(L"\\[") != std::wstring::npos ||
         source.find(L"\\]") != std::wstring::npos || source.find(L"\\(") != std::wstring::npos || source.find(L"\\)") != std::wstring::npos;
@@ -215,15 +218,19 @@ inline double equationPoints(IDispatch* range,const ScanRangeContext& document,S
     return points;
 }
 inline void addItem(const ScanRangeContext& document, Span span, Span inner, TokenKind kind, const std::wstring& reason,
-                    long paragraph, ScanResult& result, const std::wstring& paragraphText, Span allowed) {
+                    long paragraph, ScanResult& result, const std::wstring& paragraphText, Span allowed,std::wstring innerText={}) {
     auto range = docRange(document, span.start, span.end);
     ScanItem item;
     item.span = span; item.position.sourceStart=span.start;item.paragraph = paragraph;
     item.source = text(range.Get(), L"Text");
-    if (inner.end >= inner.start && inner.start >= span.start && inner.end <= span.end)
+    if(!innerText.empty())item.inner=std::move(innerText);
+    else if (inner.end >= inner.start && inner.start >= span.start && inner.end <= span.end)
         item.inner = text(docRange(document, inner.start, inner.end).Get(), L"Text");
     // 复用已经读取的公式内容检查语法，保留显式的定界符错误原因。
-    item.reason = reason.empty() ? lexicalReason(item.inner,document.options.fast) : reason;
+    item.reason = reason.empty() ? lexicalReason(item.inner) : reason;
+    if(reason==L"UNMATCHED_OPEN"&&kind==TokenKind::Dollar&&
+       currencyMatch(std::wstring_view(item.source).substr(1),{},false)==CurrencyMatch::BeforeFormula)
+        item.reason=L"AMBIGUOUS_CURRENCY";
     item.ready = item.reason.empty();
     item.delimiter = kind == TokenKind::Dollar ? L"$" : kind == TokenKind::DoubleDollar || kind == TokenKind::EmptyDisplay ? L"$$" :
                      kind == TokenKind::BracketOpen || kind == TokenKind::BracketClose ? L"\\[\\]" :
@@ -273,7 +280,19 @@ inline long scanSegment(const ScanRangeContext& document, Span segment, long par
     const Span allowed{segment.start,boundary};
     Token opening{};
     bool haveOpening = false;
-    for (const auto& token : tokens(document, segment, source)) {
+    const auto markers=tokens(document,segment,source);
+    for(size_t i=0;i<markers.size();++i){
+        const auto& token=markers[i];
+        if(haveOpening&&dollarMarker(opening.kind)&&dollarMarker(token.kind)){
+            const long width=opening.span.end-opening.span.start;
+            const bool close=i+1<markers.size()&&dollarMarker(markers[i+1].kind);
+            if(adjacentDollars(width,token.span.end-token.span.start,close)){
+                const long split=token.span.start+width;
+                addItem(document,{opening.span.start,split},{opening.span.end,token.span.start},opening.kind,L"",paragraph,result,paragraphText,allowed);
+                opening={{split,token.span.end},token.span.end-split==1?TokenKind::Dollar:TokenKind::DoubleDollar};
+                continue;
+            }
+        }
         if (token.kind == TokenKind::AmbiguousDollars || token.kind == TokenKind::EmptyDisplay) {
             addItem(document, {haveOpening ? opening.span.start : token.span.start, token.span.end}, {-1, -1},
                     token.kind, token.kind == TokenKind::EmptyDisplay && !haveOpening ? L"EMPTY" : L"AMBIGUOUS_DOLLARS", paragraph, result, paragraphText, allowed);
@@ -288,9 +307,27 @@ inline long scanSegment(const ScanRangeContext& document, Span segment, long par
         const bool closes = tokensMatch(opening.kind, token.kind);
         if (closes) {
             const Span inner{opening.span.end, token.span.start};
-            addItem(document, {opening.span.start, token.span.end}, inner, opening.kind,
-                    L"", paragraph, result, paragraphText, allowed);
+            std::wstring innerText;
+            auto price=CurrencyMatch::None;
+            if(opening.kind==TokenKind::Dollar&&token.span.end<segment.end){
+                innerText=text(docRange(document,inner.start,inner.end).Get(),L"Text");
+                if(startsAmount(innerText)){
+                    const auto end=i+1<markers.size()?markers[i+1].span.end:segment.end;
+                    price=currencyMatch(innerText,text(docRange(document,token.span.end,end).Get(),L"Text"));
+                }
+            }
+            const bool reopen=price==CurrencyMatch::BeforeFormula;
+            addItem(document,{opening.span.start,reopen?token.span.start:token.span.end},inner,opening.kind,
+                    price==CurrencyMatch::None?L"":L"AMBIGUOUS_CURRENCY",paragraph,result,paragraphText,allowed,std::move(innerText));
+            if(reopen){opening=token;continue;}
         } else {
+            if(opening.kind==TokenKind::Dollar&&(token.kind==TokenKind::ParenOpen||token.kind==TokenKind::BracketOpen)){
+                const auto prefix=text(docRange(document,opening.span.end,token.span.start).Get(),L"Text");
+                if(currencyMatch(prefix,{},false)==CurrencyMatch::BeforeFormula){
+                    addItem(document,{opening.span.start,token.span.start},{-1,-1},opening.kind,L"AMBIGUOUS_CURRENCY",paragraph,result,paragraphText,allowed);
+                    opening=token;continue;
+                }
+            }
             // 混用定界符时消费冲突标记，保守拒绝，不生成互相覆盖的可转换范围。
             addItem(document, {opening.span.start, token.span.end}, {-1, -1}, opening.kind, L"MIXED_DELIMITERS", paragraph, result, paragraphText, allowed);
         }
@@ -500,7 +537,10 @@ inline ScanResult scanDocumentText(IDispatch* document, bool paragraphContext,bo
             const Span limits{result.paragraphStarts[paragraphIndex],paragraphIndex+1<result.paragraphStarts.size()?result.paragraphStarts[paragraphIndex+1]:contentEnd};
             auto nativeText=text(range.Get(),L"Text");const auto& context=ommlParagraphText[paragraphIndex];const auto at=context.find(nativeText);
             const bool leadingOnly=!nativeText.empty()&&at!=std::wstring::npos&&whitespaceOnly(context.substr(0,at));
+            // 同样的数字可能先出现在正文中。扩展到整段前，用真实公式范围再确认两侧内容。
             const bool manual=leadingOnly&&manualEquationNumber(context.substr(at+nativeText.size()))&&
+                whitespaceOnly(text(docRange(document,limits.start,span.start).Get(),L"Text"))&&
+                manualEquationNumber(text(docRange(document,span.end,limits.end).Get(),L"Text"))&&
                 std::none_of(protectedRanges.begin(),protectedRanges.end(),[&](Span block){return block.start<limits.end&&block.end>limits.start&&(block.start!=span.start||block.end!=span.end);})&&
                 std::none_of(ommlExcluded.begin(),ommlExcluded.end(),[&](Span block){return block.start<limits.end&&block.end>limits.start;});
             if(manual){item.display=true;if(!options.exactTargets)item.span={limits.start,limits.end-1};}

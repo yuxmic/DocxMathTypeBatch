@@ -43,6 +43,7 @@
 !/tests/helpers/check_ultra_fixture.py
 !/src/conversion_mode.h
 !/tests/native/test_ultra_native.h
+!/tests/native/test_package_xml.h
 !/tests/try-ultra.ps1
 !/src/app_version.h
 !/src/agent_interface.h
@@ -64,6 +65,7 @@
 !/src/heading_recognition.h
 !/src/instant_options.h
 !/src/instant_package.h
+!/src/package_layout.h
 !/src/instant_native.h
 !/src/latex_rules.h
 !/src/tex_mathml.h

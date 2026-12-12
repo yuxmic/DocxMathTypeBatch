@@ -1,6 +1,6 @@
-# Skill v0.2.4 调用约定
+# Skill v0.2.5 调用约定
 
-要求包内 EXE 支持 `CliContractVersion: 1`、报告 `SchemaVersion: 1`。Skill 包内包含已匹配的 v0.1.7 转换器 `bin/DocxMathTypeBatch.exe`，更新时替换完整包。文档样本、本机配置和日志由用户在本机管理。
+要求包内 EXE 支持 `CliContractVersion: 1`、报告 `SchemaVersion: 1`。Skill 包内包含已匹配的 v0.1.8 转换器 `bin/DocxMathTypeBatch.exe`，更新时替换完整包。文档样本、本机配置和日志由用户在本机管理。
 
 ## 程序路径与查询
 
@@ -27,12 +27,12 @@
 | `-Tables`、`-Textboxes`、`-Headers`、`-Notes` | 显式启用四类额外位置，默认关闭 |
 | `-SkipOmml` | 标准或快速正向转换时保留 Word 原生公式，只转换 LaTeX。默认不传 |
 | `-ScanReportPath`、`-TargetId @(2,5)` | 配对传入，只转换本次扫描清单中的指定公式 |
-| `-FastConversion` | 快速模式，通过 Word 转换，跳过转换前内容及语法核验、逐式复查、保存重开及资产核验。默认关闭 |
+| `-FastConversion` | 快速模式，通过 Word 转换，保留基础语法检查，跳过逐式复查、保存重开及资产核验。默认关闭 |
 | `-UltraConversion` | 极速直接处理正文普通段落，DOCX 全程不启动 Word。正向须指定字号，反向可选行外定界符及保留右编号。默认关闭 |
 | `-TaskDirectory` | 可选全新任务目录；默认创建本机用户数据下的独立目录 |
 | `-TimeoutSeconds` | 无进展超时，5–3600 秒，默认 120；不是整份任务总时限 |
 
-编号格式支持 `#C1`、`#S1`、`#E1`，末尾可为 `a/A/i/I`，并且仅含一个 `#E`。章、节、起始值作用于正向转换的目标序列。反向导出默认清除公式右编号和章节符。使用 `-KeepRightNumbers`（worker 参数 `--keep-right-numbers`）可保留已有编号和引用域。
+编号格式支持 `#C1`、`#S1`、`#E1`，末尾可为 `a/A/i/I`，并且仅含一个 `#E`。章、节、起始值作用于正向转换的目标序列。反向导出默认只清理本次成功处理且能确认归属的正文独立公式编号。只处理行内时不清理编号。未处理或失败的公式保留编号及必要的章节和计数域。使用 `-KeepRightNumbers`（worker 参数 `--keep-right-numbers`）可保留已有编号和引用域。
 
 额外位置仅转换公式。OMML 默认参与正向转换。用户要求保留 Word 原生公式时，在标准或快速模式传入 `-SkipOmml`，同时作用于正文及启用的额外位置，不计为拒绝或未完成。反向始终保留 OMML。该选项要求 EXE 能力含 `OptionalOmmlConversion: true`，底层参数为 `--skip-omml`，报告 `ConvertOmml` 表示本次有效的正向 OMML 设置。表格或文本框开关需要其父区域也启用。保护、修订和普通域等仍构成边界。LaTeX 文本以 ASCII 为基础，支持顶饰适配的程序可先将 `Ŷ`、`Ŷ` 等写法转换为命令，其余未适配字符保留原文。标准和快速的 OMML 导入使用 Office 原生转换资源。是否成功以本次报告为准。
 
@@ -65,7 +65,7 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 
 - **正向范围**固定为 `all`，同时转换行内、行外的 LaTeX 和 OMML。识别 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，支持同一普通段落内多式混排及跨连续文本片段的 LaTeX。域、内容控件和段落边界会分隔 LaTeX 扫描。表格、文本框、页眉页脚、脚注尾注及已有 MathType 保留在文档中。
 - **正向字号和行距**须显式传入 `-FontSize`，同一字号作用于所有新公式。行距使用默认 `follow`。
-- **正向新增右编号**使用 `-RightNumbers`，为独立行外式从（1）开始顺序编号。启用编号时，包含待编号行外式的文档须单节、单栏、有页宽和页边距，且没有既有 MathType 原生编号。普通段落只有一式和形如 `(27)`、`（27）`、`(3-2)` 的手打尾号时，转换成功后清理尾号及多余空白，即使未启用右编号。单式生成失败时保留原式和尾号。
+- **正向新增右编号**使用 `-RightNumbers`，为独立行外式从（1）开始顺序编号。启用编号时，包含待编号行外式的文档须单节、单栏、有页宽和页边距，且没有既有 MathType 原生编号。普通段落只有一式，末尾通过空格或 Tab 隔开形如 `(27)`、`（27）`、`(3-2)` 的手打尾号时，转换成功后清理尾号及多余空白，即使未启用右编号。单式生成失败时保留原式和尾号。
 - **参数组合**使用默认编号格式及起始值。仅行内或仅行外、`-FastConversion`、`-SkipOmml`、额外位置、调整行距和自定义编号均需另选模式。文档的编号条件不符合时，可在用户接受的情况下省略 `-RightNumbers`。需要自定义编号或更新引用时使用标准或快速模式。
 
 ```powershell
@@ -86,7 +86,7 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 
 | 字段 | 含义 |
 |---|---|
-| `SkillVersion`、`ApplicationVersion` | 分别为 Skill 0.2.4 与实际包内程序版本 |
+| `SkillVersion`、`ApplicationVersion` | 分别为 Skill 0.2.5 与实际包内程序版本 |
 | `Status`、`ExitCode` | COMPLETE/PARTIAL 配合 0 表示已交付；不能只看退出码 |
 | `ConversionMode` | 完成转换时的 Standard / Fast / Ultra |
 | `VerificationMode` | STANDARD_VERIFIED / FAST_UNVERIFIED / ULTRA_UNVERIFIED。任务未完成为 NOT_COMPLETED |
@@ -94,6 +94,8 @@ if ($scan.Status -ne 'SCANNED') { throw "扫描未完成，状态为 $($scan.Sta
 | `Targets`、`Succeeded` | 待转换总数与成功数；不逐项返回成功公式 |
 | `FailedPreserved`、`FailedUnverified`、`RejectedPreserved`、`NotAttempted` | 失败已保留、快速或极速失败未经核验、识别拒绝、未完成计数 |
 | `NumbersAdded`、`NumbersUpdated`、`NumberReferencesUpdated`、`ExistingDisplaysFormatted` | 编号、引用与已有行外式排版计数 |
+| `NumbersRemoved`、`NumberReferencesFrozen` | 反向导出时清理的编号数、转为显示文字的交叉引用数 |
+| `LegacyBodyAndMathTypeVerified` | 处理 `.doc` 时是否已核对正文内容与 MathType 原生数据 |
 | `PreservedItems` | 只含 FAILED_PRESERVED、FAILED_UNVERIFIED、REJECTED_PRESERVED、NOT_ATTEMPTED 项 |
 | `Issues` | 区域或阶段问题，带原报告 `Stage/Reason`；不会混入成功公式 |
 | `Warnings` | 独立版面提醒；不增加失败数，不改变 Status |

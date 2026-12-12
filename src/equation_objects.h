@@ -71,46 +71,6 @@ inline NativeAsset rangeNativeAsset(const std::wstring& package) {
 inline NativeAsset rangeNativeAsset(IDispatch* range) {
     return rangeNativeAsset(text(range,L"WordOpenXML"));
 }
-// 一次导出正文 Flat OPC，按正文对象顺序关联关系和原生流，省去逐式导出整个样式包。
-inline std::vector<std::vector<unsigned char>> bodyNativeAssets(IDispatch* document) {
-    auto content=get(document,L"Content");const auto xml=text(content.Get(),L"WordOpenXML");
-    require(xml.size()<128*1024*1024,"Body native package bounds");
-    ComPtr<IXMLDOMDocument2> dom;check(CoCreateInstance(__uuidof(DOMDocument60),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dom)),"Body native XML reader");
-    check(dom->put_async(VARIANT_FALSE),"Read body XML synchronously");check(dom->put_resolveExternals(VARIANT_FALSE),"Disable body XML external resolution");
-    check(dom->setProperty(Value(L"ProhibitDTD").v.bstrVal,Value(true).v),"Disable body XML DTD");
-    VARIANT_BOOL loaded{};check(dom->loadXML(Value(xml.c_str()).v.bstrVal,&loaded),"Read body Flat OPC");require(loaded!=VARIANT_FALSE,"Valid body Flat OPC");
-    auto attribute=[](IXMLDOMNode* node,const wchar_t* name) {
-        ComPtr<IXMLDOMNamedNodeMap> attributes;check(node->get_attributes(&attributes),"Body XML attributes");
-        ComPtr<IXMLDOMNode> value;check(attributes->getNamedItem(Value(name).v.bstrVal,&value),"Body XML attribute");
-        require(value!=nullptr,"Required body XML attribute");Value textValue;textValue.v.vt=VT_BSTR;check(value->get_text(&textValue.v.bstrVal),"Body XML attribute text");return std::wstring(textValue.v.bstrVal);
-    };
-    std::map<std::wstring,std::wstring> relationships,binary;
-    ComPtr<IXMLDOMNodeList> nodes;long count{};
-    check(dom->selectNodes(Value(L"//*[local-name()='part' and @*[local-name()='name']='/word/_rels/document.xml.rels']//*[local-name()='Relationship']").v.bstrVal,&nodes),"Body relationships");
-    check(nodes->get_length(&count),"Body relationship count");
-    for(long i=0;i<count;++i){ComPtr<IXMLDOMNode> node;check(nodes->get_item(i,&node),"Body relationship");relationships.emplace(attribute(node.Get(),L"Id"),attribute(node.Get(),L"Target"));}
-    check(dom->selectNodes(Value(L"//*[local-name()='part'][*[local-name()='binaryData']]").v.bstrVal,&nodes),"Body binary parts");check(nodes->get_length(&count),"Body binary count");
-    for(long i=0;i<count;++i){ComPtr<IXMLDOMNode> node,data,name;check(nodes->get_item(i,&node),"Body binary part");
-        check(node->selectSingleNode(Value(L"@*[local-name()='name']").v.bstrVal,&name),"Body binary name");
-        Value key,value;key.v.vt=value.v.vt=VT_BSTR;check(name->get_text(&key.v.bstrVal),"Body binary URI");
-        check(node->selectSingleNode(Value(L"*[local-name()='binaryData']").v.bstrVal,&data),"Body binary data");check(data->get_text(&value.v.bstrVal),"Body binary text");binary.emplace(key.v.bstrVal,value.v.bstrVal);
-    }
-    check(dom->selectNodes(Value(L"//*[local-name()='part' and @*[local-name()='name']='/word/document.xml']//*[local-name()='OLEObject' and starts-with(@ProgID,'Equation.DSMT')]").v.bstrVal,&nodes),"Body MathType objects");check(nodes->get_length(&count),"Body MathType count");
-    std::vector<std::vector<unsigned char>> result;
-    for(long i=0;i<count;++i){ComPtr<IXMLDOMNode> node,id;check(nodes->get_item(i,&node),"Body MathType object");
-        check(node->selectSingleNode(Value(L"@*[local-name()='id' and namespace-uri()='http://schemas.openxmlformats.org/officeDocument/2006/relationships']").v.bstrVal,&id),"Body object relation");
-        if(!id)return {}; // 链接或不常见容器继续使用已验证的逐范围核验。
-        Value key;key.v.vt=VT_BSTR;check(id->get_text(&key.v.bstrVal),"Body object relation ID");
-        const auto relation=relationships.find(key.v.bstrVal);if(relation==relationships.end())return {};
-        const auto target=relation->second.empty()||relation->second[0]!=L'/'?L"/word/"+relation->second:relation->second;
-        const auto part=binary.find(target);if(part==binary.end())return {};
-        require(part->second.size()<=MAXDWORD,"Body binary length");DWORD length{};
-        require(CryptStringToBinaryW(part->second.c_str(),static_cast<DWORD>(part->second.size()),CRYPT_STRING_BASE64,nullptr,&length,nullptr,nullptr)!=0,"Query body OLE bytes");
-        std::vector<unsigned char> bytes(length);require(CryptStringToBinaryW(part->second.c_str(),static_cast<DWORD>(part->second.size()),CRYPT_STRING_BASE64,bytes.data(),&length,nullptr,nullptr)!=0,"Decode body OLE bytes");bytes.resize(length);
-        result.push_back(nativePayload(nativeFromOle(bytes)));
-    }
-    return result;
-}
 // 厂商书签含 QUOTE 域，解除域后只留下一个 OLE，避免把模板域带进用户文档。
 inline ComPtr<IDispatch> insertBlankEquation(IDispatch* document,IDispatch* range,const std::wstring& install,IDispatch* storyRoot=nullptr,bool fast=false,IDispatch* prepared=nullptr) {
     ScopedConversionTiming timing(automationTimings,ConversionMetric::TemplateInsert);

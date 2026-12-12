@@ -154,12 +154,7 @@ void removeExportedAssets(IOpcPackage* package,IOpcPartSet* parts,IOpcRelationsh
 
 bool exportUltraBody(MathTypeApi& api,IOpcPackage* package,IOpcPartSet* parts,IOpcPart* main,IXMLDOMDocument2* document,const UltraOptions& options,UltraResult& result){
     bool changed{};
-    if(!options.keepRightNumbers){
-        std::vector<InstantStory> stories{{main,document}};InstantResult removed;
-        erasePackageNumbers(parts,stories,removed,true);
-        for(size_t i=1;i<stories.size();++i)if(stories[i].changed)writeXml(stories[i].part.Get(),stories[i].document.Get());
-        changed=removed.changed!=0||removed.references!=0;
-    }
+    ExportedFormulas exported;
     const auto objects=reverseObjects(document);
     const auto texts=candidates(document,result,L"/w:document/w:body/*",true);
     result.texTargets=texts.size();result.targets=objects.size()+texts.size();
@@ -171,6 +166,7 @@ bool exportUltraBody(MathTypeApi& api,IOpcPackage* package,IOpcPartSet* parts,IO
     std::puts("UI_PHASE CONVERTING");StageProgress progress("PROCESS_FORMULAS",result.targets,options.progress);
     for(auto it=texts.rbegin();it!=texts.rend();++it){
         checkCancelled(options);if(normalizeReverseDelimiters(*it,options.dollar))changed=true;
+        if(!options.keepRightNumbers)++exported[(it->display?(options.dollar?L"$$":L"\\["):L"$")+it->source+(it->display?(options.dollar?L"$$":L"\\]"):L"$")];
         ++result.normalized;++result.succeeded;progress.advance();
     }
     ComPtr<IOpcRelationshipSet> relations;check(main->GetRelationshipSet(&relations),"Open body equation relationships");
@@ -204,6 +200,14 @@ bool exportUltraBody(MathTypeApi& api,IOpcPackage* package,IOpcPartSet* parts,IO
         for(const auto& ref:nodes(item.object.Get(),L".//@r:* | .//@o:relid"))ids.insert(nodeText(ref.Get()));
         for(const auto& type:nodes(item.object.Get(),L".//v:shapetype[@id]"))shapeTypes.emplace(attribute(type.Get(),L"id"),type);
         replaceReverseObject(textTemplate.Get(),item,latex);changed=true;++result.succeeded;++result.exported;progress.advance();
+        if(!options.keepRightNumbers)++exported[latex];
+    }
+    if(!exported.empty()){
+        std::vector<InstantStory> stories{{main,document}};InstantResult removed;
+        erasePackageNumbers(parts,stories,removed,&exported);
+        for(size_t i=1;i<stories.size();++i)if(stories[i].changed)writeXml(stories[i].part.Get(),stories[i].document.Get());
+        result.numbersRemoved=removed.changed;result.referencesFrozen=removed.references;
+        changed=changed||stories.front().changed;
     }
     if(options.progress)std::printf("UI_SCAN_COUNTS %zu %zu %zu 0\n",objects.size(),result.targets,inlines);
     // Word 常将多个预览共用的 VML 形状定义仅写在第一式中。

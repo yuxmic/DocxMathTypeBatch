@@ -1,5 +1,7 @@
 // 正文转换阶段拥有坐标、编号和恢复状态；文件发布由任务入口负责。
 #include "body_conversion.h"
+#include "ultra_conversion.h"
+#include "instant_options.h"
 #include "body_numbering.h"
 #include "equation_styles.h"
 #include "equation_import.h"
@@ -260,7 +262,7 @@ class BodyConversion {
                 if(scanOptions.progress)std::puts("UI_PHASE FORMULA_EXPORTING");
                 asset = options.scan.fast?std::move(scannedAssets.at(item.span.start)):rangeNativeAsset(sourcePackage); const auto payload = nativePayload(asset.equation);
                 if(!options.scan.fast)require(inspectStyle(payload).inlineEquation == !item.display, "Reverse native type still matches scan");
-                inner = exportedInner(exportNativeTex(api, payload), item.display,options.scan.fast);
+                inner = exportedInner(exportNativeTex(api, payload), item.display);
             }
             const std::wstring open = item.display ? (dollar ? L"$$" : L"\\[") : L"$";
             const std::wstring close = item.display ? (dollar ? L"$$" : L"\\]") : L"$";
@@ -293,8 +295,11 @@ class BodyConversion {
         } catch (const std::exception& error) {
             if (recordOpen) invoke(undo.Get(), L"EndCustomRecord", DISPATCH_METHOD);
             if(scanOptions.progress)std::puts("UI_PHASE FORMULA_RECOVERING");
+            // 等长定界符也可能只改了一端。快速模式失败时核对原范围，避免留下未配对的定界符。
             const bool changed = integer(get(document, L"Content").Get(), L"End") != end || integer(shapes.Get(), L"Count") != count ||
-                                 (!options.scan.fast&&sourceSignature(docRange(document, item.span.start, item.span.end).Get(), object) != sourceXml);
+                                 (options.scan.fast
+                                     ? recordOpen && !object && text(docRange(document,item.span.start,item.span.end).Get(),L"Text") != item.source
+                                     : sourceSignature(docRange(document,item.span.start,item.span.end).Get(),object) != sourceXml);
             if (changed) {
                 const auto undone = invoke(document, L"Undo", DISPATCH_METHOD, {1L});
                 require(undone.v.vt == VT_BOOL && undone.v.boolVal != VARIANT_FALSE, "Undo failed reverse replacement");
@@ -321,13 +326,16 @@ class BodyConversion {
         if(scanOptions.progress)std::puts("UI_PHASE VERIFY_BODY");
         require(text(get(document, L"Content").Get(), L"Text") == body && tableStructure(document,scanOptions.progress) == tables &&
                 numbers.fields(document) == fields && nativeMathSnapshot(document,timings,false,scanOptions.progress) == maths, "Reverse preserves body, table identities, fields and full OMML");
+        bindReverseOutputs(document,before,outcomes,false);
+    }
+    void bindReverseOutputs(IDispatch* document,const ScanResult& before,std::vector<ItemOutcome>& outcomes,bool numbersRemoved){
         if(scanOptions.progress)std::puts("UI_PHASE RESCANNING");
         const auto after = scanReverseDocument(document,scanOptions); long removed{};
         for (size_t index = 0; index < outcomes.size(); ++index)
             removed += before.items[index].delimiter == L"MATH_TYPE" && outcomes[index].status == L"SUCCEEDED";
         require(after.items.size() == before.items.size() && after.inlineShapes == before.inlineShapes - removed &&
                 after.existingMathType == before.existingMathType - removed && after.nativeMath == before.nativeMath &&
-                after.fields == before.fields - removed && after.revisions == before.revisions && after.controls == before.controls &&
+                (numbersRemoved||after.fields == before.fields - removed) && after.revisions == before.revisions && after.controls == before.controls &&
                 after.noteReferences == before.noteReferences, "Reverse target/OLE/EMBED and excluded counts");
         // 保存重开可能改变域坐标，用同一反向重扫的有序清单重新绑定真实位置。
         StageProgress itemProgress("VERIFY_ITEMS",outcomes.size(),scanOptions.progress);
@@ -377,7 +385,6 @@ class BodyConversion {
             require(!(selfTest && item.source == L"$beta_2$"), "Injected preparation failure");
             const auto tex=omml?CompatibleTexInput{ommlGroupBraceTex(sourcePackage),{}}:compatibleTexInput(item.inner);
             const auto& inner=tex.tex;
-            require(options.scan.fast||omml||std::all_of(inner.begin(),inner.end(),[](wchar_t c){return c<=127;}),"UNSUPPORTED_NON_ASCII_TEX");
             bool mathml=omml&&inner.empty();
             if(mathml&&!stylesheet)stylesheet=compileOmmlStylesheet(text(word.application.Get(),L"Path")+L"\\OMML2MML.XSL",timings);
             auto input=mathml?ommlMathML(sourcePackage,stylesheet.Get(),item.display,timings):(item.display?L"\\["+inner+L"\\]":L"$"+inner+L"$");
@@ -435,6 +442,7 @@ class BodyConversion {
                 }else native=readNative(api,object.Get());
                 require(native!=empty&&native.size()>empty.size(),"New equation contains native content");
                 requireStyle(inspectStyle(native),inspectStyle(empty));
+                if(!cached)verifyImportedStructure(api,native,input,mathml);
             }
             if(active){
                 if(scanOptions.progress)std::puts("UI_PHASE FORMULA_CLOSING");
@@ -736,14 +744,11 @@ public:
         };
         std::vector<ScanItem> skippedBody;std::vector<ProcessingIssue> recoveryIssues;std::wstring experimentalSkip;
         std::vector<SourcePosition> originalPositions;bool positionsCaptured=false;
-        const bool numbersRemoved=!options.unnumberedCopy.empty();
-        std::vector<ScanItem> numberedItems;
-        auto reopenBodyCopy=[&](bool recovering){
+        auto reopenBodyCopy=[&](){
             if(word.document){invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();}
-            const auto& source=numbersRemoved?options.unnumberedCopy:input;
-            require(CopyFileW(source.c_str(),candidate.c_str(),FALSE)!=0,"Restore owned body working copy");
-            if(!numbersRemoved)setDocxLinkUpdates(candidate);
-            if(recovering)taskTestBoundary(L"BODY_COPY_REBUILT");
+            require(CopyFileW(input.c_str(),candidate.c_str(),FALSE)!=0,"Restore owned body working copy");
+            setDocxLinkUpdates(candidate);
+            taskTestBoundary(L"BODY_COPY_REBUILT");
             word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{candidate.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
         };
         experimental.options=experimentalOptions;experimental.enabled=experimentalOptions.enabled();
@@ -793,20 +798,10 @@ public:
                 originalPositions.push_back(item.position);positionProgress.advance();}
             result.experimentalSourceLocations=captureExperimentalSourceLocations(word.document.Get(),input,experimentalOptions,reverse,scanOptions,paginated);
             positionsCaptured=true;
-            if(numbersRemoved){
-                // 编号域也占 Word 字符位置。先记下带编号的原稿坐标，再在清理后的副本上转换。
-                numberedItems=std::move(scan.items);scan={};
-                for(auto& region:result.experimentalSourceLocations)region.numberingRemoved=true;
-                reopenBodyCopy(false);continue;
-            }
         }else{
             // 重建来自同一只读原件；复用首次页码，不再分页或读取当前排版。
-            if(numbersRemoved)require(scan.items.size()==numberedItems.size(),"Removing equation numbers preserves reverse targets");
             for(size_t i=0;i<scan.items.size();++i){auto& item=scan.items[i];
-                if(numbersRemoved){
-                    require(item.paragraph==numberedItems[i].paragraph&&item.delimiter==numberedItems[i].delimiter&&item.source==numberedItems[i].source,"Removing equation numbers preserves formula order and content");
-                    item.position=originalPositions[i];
-                }else if(scan.items.size()==originalPositions.size()&&item.position.sourceStart==originalPositions[i].sourceStart)item.position=originalPositions[i];
+                if(scan.items.size()==originalPositions.size()&&item.position.sourceStart==originalPositions[i].sourceStart)item.position=originalPositions[i];
                 else item.position.location=L"原文页码未知 · 正文";
             }
         }
@@ -952,26 +947,25 @@ public:
         if(hasNumberingTargets){
             if(guiWorker)std::puts("UI_PHASE NUMBER_PREPARING");
             auto reportNumberingFailure=[&](const std::exception& error){const std::string reason=error.what();issues.push_back({L"numbering",L"正文编号及交叉引用",L"NUMBERING",std::wstring(reason.begin(),reason.end()),{-1,0,L"正文编号及交叉引用（涉及多个位置）"}});emitProcessingIssue(issues.back());};
-            if(options.scan.fast){
-                try{numbers.apply(word.document.Get(),scan,outcomes,false);}
-                catch(const std::exception& error){require(!isStopping(),"TASK_CANCELLED");reportNumberingFailure(error);}
-            }else{
-            // 连续编号和 REF 必须一起成功；只在启用编号时保存一个阶段检查点。
-            std::puts("UI_PHASE VERIFYING");
-            const auto bodyBefore=expectedText();
-            validateBeforeSave(word.document.Get(),scan,outcomes,bodyBefore,tables,fields,maths);
-            bindShapeOrdinals(word.document.Get(),outcomes);ordinalsBound=true;std::puts("UI_PHASE NUMBER_CHECKPOINT");invoke(word.document.Get(),L"Save",DISPATCH_METHOD);
+            // 编号和引用作为一个整体回退，快速模式也保留已成功转换的公式。
+            const auto bodyBefore=options.scan.fast?std::wstring():expectedText();
+            if(!options.scan.fast){
+                std::puts("UI_PHASE VERIFYING");
+                validateBeforeSave(word.document.Get(),scan,outcomes,bodyBefore,tables,fields,maths);
+                bindShapeOrdinals(word.document.Get(),outcomes);ordinalsBound=true;
+            }
+            std::puts("UI_PHASE NUMBER_CHECKPOINT");invoke(word.document.Get(),L"Save",DISPATCH_METHOD);
             ConversionCheckpoint checkpoint(candidate,L".numbering-checkpoint");const auto beforeNumbering=outcomes;auto numbersBefore=numbers;numbersBefore.freeze();
-            try{numbers.apply(word.document.Get(),scan,outcomes,true);}
+            try{numbers.apply(word.document.Get(),scan,outcomes,!options.scan.fast);}
             catch(const std::exception& error){require(!isStopping(),"TASK_CANCELLED");
                 if(guiWorker)std::puts("UI_PHASE NUMBER_RECOVERING");
                 displayLayout.style.Reset();displayLayout.formats.clear();numbers.tracked.clear();invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();checkpoint.restore(candidate);
                 if(options.formulaTabs)restoreSavedOmmlTabs(candidate);
                 outcomes=beforeNumbering;numbers=numbersBefore;numbers.summary={};
                 word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{candidate.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
-                displayLayout.document=word.document.Get();scanOptions.saved=true;validateDocument(api,word.document.Get(),scan,outcomes,bodyBefore,tables,fields,maths,true,false);scanOptions.saved=false;
+                displayLayout.document=word.document.Get();
+                if(!options.scan.fast){scanOptions.saved=true;validateDocument(api,word.document.Get(),scan,outcomes,bodyBefore,tables,fields,maths,true,false);scanOptions.saved=false;}
                 reportNumberingFailure(error);std::puts("NUMBERING_CHECKPOINT_RESTORED");
-            }
             }
         }
         displayLayout.style.Reset();
@@ -1004,14 +998,37 @@ public:
         if(options.formulaTabs)restoreSavedOmmlTabs(candidate);
         taskTestBoundary(L"SAVED_DOCUMENT");
         succeeded = static_cast<size_t>(std::count_if(outcomes.begin(), outcomes.end(), [](const ItemOutcome& item) { return item.status == L"SUCCEEDED"; }));
+        ExportedFormulas exported;
+        if(reverse&&!options.keepRightNumbers&&options.scan.scope!=EquationScope::Inline){
+            for(const auto& outcome:outcomes)if(outcome.status==L"SUCCEEDED")++exported[outcome.outputText];
+        }
+        auto cleanExport=[&](){
+            const auto cleaned=removeExportedNumbers(candidate,exported);
+            numbers.summary.removed=cleaned.changed;numbers.summary.referencesFrozen=cleaned.references;
+            if(cleaned.references)for(auto& region:result.experimentalSourceLocations)region.numberingRemoved=true;
+            return cleaned.changed!=0;
+        };
         if(!options.scan.fast){
-        std::puts("UI_PHASE REOPENING");
-        word.document = asObject(invoke(documents.Get(), L"Open", DISPATCH_METHOD,
-            {candidate.c_str(), false, true, false, Value(), Value(), false, Value(), Value(), Value(), Value(), false}));
-        require(boolProperty(word.document.Get(), L"ReadOnly"), "Verification opens candidate read-only");
+        auto reopenReadOnly=[&](){
+            std::puts("UI_PHASE REOPENING");
+            word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,
+                {candidate.c_str(),false,true,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
+            require(boolProperty(word.document.Get(),L"ReadOnly"),"Verification opens candidate read-only");
+        };
+        reopenReadOnly();
         scanOptions.saved=true;std::puts("UI_PHASE RESCANNING");
         if (reverse) validateReverse(word.document.Get(), scan, outcomes, expectedBody, tables, fields, maths);
         else validateDocument(api, word.document.Get(), scan, outcomes, expectedBody, tables, fields,maths, true,selfTest,&result.warnings);
+        if(!exported.empty()){
+            // 先按原文核对导出，再只清理成功项，最后按新位置复核公式及其余对象。
+            invoke(word.document.Get(),L"Close",DISPATCH_METHOD,{0L});word.document.Reset();
+            const bool cleaned=cleanExport();
+            if(cleaned||selfTest||experimentalOptions.enabled())reopenReadOnly();
+            if(cleaned){
+                require(tableStructure(word.document.Get(),scanOptions.progress)==tables&&nativeMathSnapshot(word.document.Get(),timings,false,scanOptions.progress)==maths,"Export cleanup preserves tables and OMML");
+                bindReverseOutputs(word.document.Get(),scan,outcomes,true);
+            }
+        }
         if (selfTest) {
             const auto pdf = candidate + L".pdf";
             previewOwned = true;
@@ -1068,7 +1085,8 @@ public:
             requireContains(savedNative,expectedNative,"Every saved MTEF payload matches original or converted bytes including duplicates");
         }
         }else{
-            // 快速模式保存一次后直接交付，不重开、不重扫、不核对包资产。
+            // 编号清理会改变域坐标，快速模式不重扫，不提供过期的最终位置。
+            if(!exported.empty()&&cleanExport())for(auto& outcome:outcomes)outcome.finalSpan={-1,-1};
             std::puts("UI_PHASE EXITING_WORD");
             word.shutdown();if(taskShared)InterlockedExchange(&taskShared->mathReady,0);
             if(api.initialized){std::puts("UI_PHASE TERMINATING_MATHTYPE");require(api.term()==0,"Terminate MathType API");api.initialized=false;}
@@ -1081,11 +1099,10 @@ public:
             skippedBody.push_back(item);const std::string message=error.what();recoveryIssues.push_back({L"body:"+std::to_wstring(item.span.start),L"正文公式",L"RECOVERY",std::wstring(message.begin(),message.end()),item.position,item.source});emitProcessingIssue(recoveryIssues.back());
             if(guiWorker)std::puts("UI_PHASE BODY_RECOVERING");
             numbers.reset();
-            reopenBodyCopy(true);
+            reopenBodyCopy();
             std::puts("BODY_CHECKPOINT_RESTORED");std::puts("UI_BODY_RESET");
             for(const auto& issue:recoveryIssues)emitProcessingIssue(issue);
         }}
-        if(numbersRemoved)for(size_t i=0;i<scan.items.size();++i)scan.items[i].span=numberedItems[i].span;
         result.experimentalSkip=experimentalSkip;result.numbering=numbers.summary;result.savedNative=batchSavedNative;
         return result;
     }

@@ -6,7 +6,7 @@ struct Candidate {
     ComPtr<IXMLDOMNode> paragraph,container,math;
     size_t bodyBlock{},textStart{},textLength{};
     std::wstring alignment{L"center"},source;
-    bool display{},tex{},manualNumber{};
+    bool display{},tex{},manualNumber{},standalone{};
     std::vector<UltraTextSlice> slices;
 };
 bool ultraBlank(const std::wstring& value){return std::all_of(value.begin(),value.end(),[](wchar_t c){return iswspace(c)||c==0xa0||c==0x3000;});}
@@ -21,9 +21,12 @@ void ultraText(IXMLDOMNode* node,const std::wstring& value){
 }
 
 struct UltraTextPiece {ComPtr<IXMLDOMNode> node;size_t start{},length{};};
-void ultraTexCandidates(IXMLDOMNode* paragraph,size_t block,const std::wstring& text,const std::vector<UltraTextPiece>& pieces,size_t paragraphOffset,std::vector<Candidate>& selected){
+void ultraTexCandidates(IXMLDOMNode* paragraph,size_t block,const std::wstring& text,const std::vector<UltraTextPiece>& pieces,size_t paragraphOffset,std::vector<Candidate>& selected,UltraResult& result){
     struct Marker{size_t at{},length{};int kind{};};
     Marker opening;bool haveOpening{};size_t pieceIndex{};
+    const auto reject=[&](size_t begin,size_t end,const std::wstring& reason){
+        result.problems.push_back({block,text.substr(begin,end-begin),reason,true});
+    };
     // 一次线性扫描识别定界符，转义符及混用的定界符均不跨过去拼接。
     for(size_t at=0;at<text.size();){
         Marker token{at,0,0};
@@ -33,16 +36,39 @@ void ultraTexCandidates(IXMLDOMNode* paragraph,size_t block,const std::wstring& 
             if(!token.kind){at+=2;continue;}
         }else if(text[at]==L'$'){
             size_t end=at+1;while(end<text.size()&&text[end]==L'$')++end;
-            token.length=end-at;token.kind=token.length==1?1:token.length==2?2:5;
+            token.length=end-at;
+            if(haveOpening&&(opening.kind==1||opening.kind==2)&&token.length>opening.length){
+                size_t next=end;
+                while(next<text.size()&&text[next]!=L'$'){
+                    if(text[next]==L'\\'&&next+1<text.size()){
+                        if(std::wstring_view(L"[]()").find(text[next+1])!=std::wstring_view::npos)break;
+                        ++next;
+                    }
+                    ++next;
+                }
+                if(adjacentDollars(opening.length,token.length,next<text.size()&&text[next]==L'$'))token.length=opening.length;
+            }
+            token.kind=token.length==1?1:token.length==2?2:5;
         }else{++at;continue;}
         at+=token.length;
-        if(token.kind==5){haveOpening=false;continue;}
-        if(!haveOpening){if(token.kind>0){opening=token;haveOpening=true;}continue;}
+        if(token.kind==5){reject(haveOpening?opening.at:token.at,at,L"AMBIGUOUS_DOLLARS");haveOpening=false;continue;}
+        if(!haveOpening){
+            if(token.kind>0){opening=token;haveOpening=true;}
+            else reject(token.at,at,L"UNMATCHED_CLOSE");
+            continue;
+        }
         const bool closes=token.kind==(opening.kind<=2?opening.kind:-opening.kind);
-        if(closes&&token.at>opening.at+opening.length){
+        if(closes){
             Candidate item;item.paragraph=paragraph;item.bodyBlock=block;item.tex=true;item.display=opening.kind==2||opening.kind==3;
             item.source=text.substr(opening.at+opening.length,token.at-opening.at-opening.length);
             const size_t end=token.at+token.length;
+            auto reason=lexicalReason(item.source);
+            if(opening.kind==1){
+                const auto price=currencyMatch(item.source,std::wstring_view(text).substr(end));
+                if(price==CurrencyMatch::BeforeFormula){reject(opening.at,token.at,L"AMBIGUOUS_CURRENCY");opening=token;continue;}
+                if(price==CurrencyMatch::Pair)reason=L"AMBIGUOUS_CURRENCY";
+            }
+            if(!reason.empty()){reject(opening.at,end,reason);haveOpening=false;continue;}
             item.textStart=paragraphOffset+opening.at;item.textLength=end-opening.at;
             while(pieceIndex<pieces.size()&&pieces[pieceIndex].start+pieces[pieceIndex].length<=opening.at)++pieceIndex;
             for(size_t index=pieceIndex;index<pieces.size();++index){const auto& piece=pieces[index];
@@ -50,9 +76,16 @@ void ultraTexCandidates(IXMLDOMNode* paragraph,size_t block,const std::wstring& 
                 const size_t begin=std::max(opening.at,piece.start),finish=std::min(end,piece.start+piece.length);
                 if(begin<finish)item.slices.push_back({piece.node,begin-piece.start,finish-begin});
             }
-            if(!ultraBlank(item.source))selected.push_back(std::move(item));
-        }
+            selected.push_back(std::move(item));
+        }else if(opening.kind==1&&token.kind>=3&&
+                 currencyMatch(std::wstring_view(text).substr(opening.at+1,token.at-opening.at-1),{},false)==CurrencyMatch::BeforeFormula){
+            reject(opening.at,token.at,L"AMBIGUOUS_CURRENCY");opening=token;continue;
+        }else reject(opening.at,at,L"MIXED_DELIMITERS");
         haveOpening=false;
+    }
+    if(haveOpening){
+        const bool price=opening.kind==1&&currencyMatch(std::wstring_view(text).substr(opening.at+1),{},false)==CurrencyMatch::BeforeFormula;
+        reject(opening.at,text.size(),price?L"AMBIGUOUS_CURRENCY":L"UNMATCHED_OPEN");
     }
 }
 
@@ -61,7 +94,10 @@ std::vector<Candidate> candidates(IXMLDOMDocument2* document,UltraResult& result
     for(auto& paragraph:nodes(document,paragraphs)){
         ++block;if(!select(paragraph.Get(),L"self::w:p"))continue;
         const auto first=selected.size();std::wstring text,paragraphText;std::vector<UltraTextPiece> pieces;bool ordinary=true,hasTabs=false;
-        auto flush=[&](){ultraTexCandidates(paragraph.Get(),block,text,pieces,paragraphText.size()-text.size(),selected);text.clear();pieces.clear();};
+        auto flush=[&](){
+            ultraTexCandidates(paragraph.Get(),block,text,pieces,paragraphText.size()-text.size(),selected,result);
+            text.clear();pieces.clear();
+        };
         auto addMath=[&](IXMLDOMNode* math,IXMLDOMNode* container,bool display){
             Candidate item;item.paragraph=paragraph;item.math=math;item.container=container;item.bodyBlock=block;item.display=display;item.source=nodeText(math);item.textStart=paragraphText.size();
             auto alignment=select(container,L"m:oMathParaPr/m:jc/@m:val");if(alignment){auto value=nodeText(alignment.Get());if(value==L"left"||value==L"right")item.alignment=std::move(value);}
@@ -87,11 +123,12 @@ std::vector<Candidate> candidates(IXMLDOMDocument2* document,UltraResult& result
             ordinary=false;
         }
         flush();
-        if(!reverse&&ordinary&&selected.size()==first+1){auto& item=selected.back();
+        if(selected.size()==first+1){auto& item=selected.back();
             const bool leadingOnly=ultraBlank(paragraphText.substr(0,item.textStart));
             const auto trailing=paragraphText.substr(item.textStart+item.textLength);
-            item.manualNumber=leadingOnly&&manualEquationNumber(trailing);
-            if(leadingOnly&&(item.manualNumber||(!hasTabs&&ultraBlank(trailing))))item.display=true;
+            item.manualNumber=ordinary&&leadingOnly&&manualEquationNumber(trailing);
+            item.standalone=leadingOnly&&(item.manualNumber||ultraBlank(trailing));
+            if(!reverse&&ordinary&&item.standalone&&(item.manualNumber||!hasTabs))item.display=true;
         }
     }
     return selected;
@@ -146,64 +183,4 @@ ComPtr<IXMLDOMNode> replaceCandidate(IXMLDOMDocument2*,const Candidate& item,IXM
     // 仅成功替换、整段只有一式和手动尾号时清理；失败候选完全不改原节点。
     if(item.manualNumber)for(auto& node:nodes(paragraph.Get(),L"w:r/w:t | w:r/w:tab"))check(ultraParent(node.Get())->removeChild(node.Get(),nullptr),"Remove manual equation number and whitespace");
     return item.display?ultraDisplayParagraph(paragraph.Get(),objectRun):paragraph;
-}
-
-void ultraSourceSelfTest(){
-    const std::wstring math=L"<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
-    auto doc=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body>"
-        L"<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space='preserve'>A $x</w:t><w:t>+1$ B \\(y</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space='preserve'>\\) C $$z$$ D</w:t></w:r></w:p>"
-        L"<w:p><w:r><w:t>mixed </w:t></w:r>"+math+L"<w:r><w:t> and $q$ end</w:t></w:r></w:p>"
-        L"<w:p><m:oMathPara>"+math+math+L"</m:oMathPara></w:p><w:p>"+math+L"</w:p>"
-        L"<w:tbl><w:tr><w:tc><w:p>"+math+L"<w:r><w:t>$ignored$</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
-        L"<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:t>$field$</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t>$a$</w:t><w:tab/><w:t>$b$</w:t></w:r></w:p>"
-        L"</w:body></w:document>");
-    check(doc->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Ultra source test namespaces");UltraResult result;auto list=candidates(doc.Get(),result);
-    require(list.size()==10&&result.remaining==4&&list[0].source==L"x+1"&&list[1].source==L"y"&&!list[0].display&&list[2].display,"Scan split runs, mixed formulas and excluded regions");
-    require(!list[3].display&&list[5].display&&list[6].display&&list[7].display,"Classify inline and display OMML");
-    for(size_t i=list.size();i-->0;){auto run=importXml(doc.Get(),L"<w:r><w:object marker='"+std::to_wstring(i)+L"'/></w:r>");replaceCandidate(doc.Get(),list[i],run.Get());}
-    require(nodes(doc.Get(),L"/w:document/w:body/w:p/w:r/w:object").size()==10&&nodes(doc.Get(),L"/w:document/w:body/w:p//m:oMath").empty(),"Replace every body formula independently");
-    auto texts=nodes(doc.Get(),L"/w:document/w:body/w:p/w:r/w:t");std::wstring remaining;for(auto& text:texts)remaining+=nodeText(text.Get());
-    require(remaining==L"A  B  C  Dmixed  and  end$field$","Preserve surrounding and field text");
-    require(nodes(doc.Get(),L"//w:sectPr").size()==1&&select(doc.Get(),L"/w:document/w:body/w:p[3]/w:pPr/w:sectPr")!=nullptr,"Keep section only on final split paragraph");
-    require(select(doc.Get(),L"/w:document/w:body/w:p[1]/w:r[w:t='A ']/w:rPr/w:b")&&select(doc.Get(),L"/w:document/w:body/w:p[3]/w:r[w:t=' D']/w:rPr/w:i"),"Preserve split run formats");
-    require(nodes(doc.Get(),L"//w:tbl//m:oMath").size()==1&&nodeText(select(doc.Get(),L"//w:tbl//w:t").Get())==L"$ignored$","Leave excluded tables intact");
-    // 同段只有一式才清理；扫描不写 DOM，未执行成功替换的候选保留旧编号。
-    const std::vector<std::wstring> numbered={
-        L"<w:r><w:t>  $x+1$     (27)  </w:t></w:r>",
-        L"<w:r><w:tab/><w:t>\\(x+1\\)</w:t><w:tab/><w:t>（3</w:t></w:r><w:r><w:t>－2）　</w:t></w:r>",
-        L"<w:r><w:t> $$x+1$$  (3.2) </w:t></w:r>",
-        L"<w:r><w:t> \\[x+1\\]  (3-2) </w:t></w:r>",
-        L"<w:r><w:tab/><w:t> </w:t></w:r>"+math+L"<w:r><w:t>  (7) </w:t><w:tab/></w:r>",
-        L"<m:oMathPara>"+math+L"</m:oMathPara><w:r><w:tab/><w:t> （8） </w:t></w:r>"
-    };
-    for(const auto& content:numbered){
-        auto sample=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p><w:pPr><w:spacing w:after='120'/></w:pPr><w:bookmarkStart w:id='0' w:name='formula'/>"+content+L"<w:bookmarkEnd w:id='0'/></w:p></w:body></w:document>");
-        check(sample->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Manual number test namespaces");
-        const auto before=nodeXml(sample.Get());UltraResult scanned;auto found=candidates(sample.Get(),scanned);
-        require(found.size()==1&&found[0].display&&found[0].manualNumber&&nodeXml(sample.Get())==before,"Recognize manual number without mutating an unconverted formula");
-        replaceCandidate(sample.Get(),found[0],importXml(sample.Get(),L"<w:r><w:object/></w:r>").Get());
-        require(nodes(sample.Get(),L"//w:p").size()==1&&nodes(sample.Get(),L"//w:object").size()==1&&nodes(sample.Get(),L"//w:t | //w:tab | //m:oMath").empty(),"Clear manual number and spaces without creating blank paragraphs");
-        require(nodes(sample.Get(),L"//w:bookmarkStart | //w:bookmarkEnd").size()==2&&select(sample.Get(),L"//w:spacing[@w:after='120']"),"Keep bookmarks and paragraph properties while clearing a number");
-    }
-    const std::vector<std::wstring> preserved={
-        L"<w:r><w:t>正文 $x$ (27)</w:t></w:r>",
-        L"<w:r><w:t>$x$ (m/s)</w:t></w:r>",
-        L"<w:r><w:t>$x$ $y$ (27)</w:t></w:r>",
-        L"<w:r><w:t>$x$</w:t><w:fldChar w:fldCharType='begin'/><w:fldChar w:fldCharType='end'/><w:t> (27)</w:t></w:r>",
-        L"<w:r><w:t>$x$</w:t></w:r><w:sdt><w:sdtContent><w:r><w:t> (27)</w:t></w:r></w:sdtContent></w:sdt>",
-        L"<w:r><w:t>$x$</w:t><w:br/><w:t> (27)</w:t></w:r>"
-    };
-    for(const auto& content:preserved){
-        auto sample=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p>"+content+L"</w:p></w:body></w:document>");
-        check(sample->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Preserved number test namespaces");UltraResult scanned;auto found=candidates(sample.Get(),scanned);
-        require(!found.empty()&&std::none_of(found.begin(),found.end(),[](const Candidate& item){return item.manualNumber;}),"Keep prose, units, multiple formulas and protected boundaries out of cleanup");
-    }
-    // 没有旧号时保留原先的 Tab 边界，避免升级行外后把 Tab 拆成空段落。
-    for(const auto& content:std::vector<std::wstring>{L"<w:r><w:tab/><w:t>$x$</w:t><w:tab/></w:r>",L"<w:r><w:tab/></w:r>"+math+L"<w:r><w:tab/></w:r>"}){
-        auto sample=xmlDocument(L"<w:document "+std::wstring(namespaces)+L"><w:body><w:p>"+content+L"</w:p></w:body></w:document>");
-        check(sample->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Unnumbered Tab test namespaces");UltraResult scanned;auto found=candidates(sample.Get(),scanned);
-        require(found.size()==1&&!found[0].display&&!found[0].manualNumber,"Unnumbered Tabs retain the original inline classification");
-        replaceCandidate(sample.Get(),found[0],importXml(sample.Get(),L"<w:r><w:object/></w:r>").Get());
-        require(nodes(sample.Get(),L"//w:p").size()==1&&nodes(sample.Get(),L"//w:tab").size()==2,"Do not split unnumbered Tabs into empty paragraphs");
-    }
 }

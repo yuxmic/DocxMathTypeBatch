@@ -38,6 +38,7 @@ try{
         $exe=Join-Path $bin ($program.Name+'.exe')
         $extra=@();$links=@();$sources=@($program.Source|ForEach-Object {Join-Path $projectRoot $_})
         if($program.Target -in @('Prototype','Convert')){$links=@('gdi32.lib')}
+        if($program.Target -eq 'Prototype'){$extra+='/DDOCX_MATH_XML_TESTS'}
         if($program.Target -eq 'Gui'){
             $extra=@('/DDOCX_MATH_GUI');$sources+=$resource
             $links=@('/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED','comctl32.lib','comdlg32.lib','shell32.lib','gdi32.lib','gdiplus.lib','d2d1.lib','dwrite.lib','advapi32.lib','uxtheme.lib','uuid.lib')

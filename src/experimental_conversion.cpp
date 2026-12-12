@@ -292,7 +292,7 @@ ExperimentalSourceLocations captureExperimentalSourceLocations(IDispatch* docume
 }
 // 导入文本先准备好；真正写入只在目标文档的单式撤销事务内执行。
 namespace {
-std::wstring prepareInput(WordSession& word,const Target& target,const std::wstring& sourcePackage,ComPtr<IXSLTemplate>& stylesheet,bool fast,ConversionTimings& timings,short& importKind,std::vector<TexMathMLFix>& fixes) {
+std::wstring prepareInput(WordSession& word,const Target& target,const std::wstring& sourcePackage,ComPtr<IXSLTemplate>& stylesheet,ConversionTimings& timings,short& importKind,std::vector<TexMathMLFix>& fixes) {
     std::wstring tex;
     if(target.kind==L"OMML"){
         tex=ommlGroupBraceTex(sourcePackage);
@@ -307,7 +307,6 @@ std::wstring prepareInput(WordSession& word,const Target& target,const std::wstr
         fixes=std::move(prepared.fixes);
     }
     importKind=1;
-    require(fast||std::all_of(tex.begin(),tex.end(),[](wchar_t c){return c<=127;}),"UNSUPPORTED_NON_ASCII_TEX");
     return target.item.display?L"\\["+tex+L"\\]":L"$"+tex+L"$";
 }
 }
@@ -420,7 +419,7 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
             if(!fast&&!stateReady){committedState=documentState(root,timings);stateReady=true;}
             const auto& beforeState=committedState;const auto& beforeLayout=beforeState.layout;const long rootEnd=integer(root,L"End");
             const auto prefix=fast?std::wstring():text(sliceRange(root,integer(root,L"Start"),item.span.start).Get(),L"Text"),suffix=fast?std::wstring():text(sliceRange(root,item.span.end,rootEnd).Get(),L"Text");
-            auto undo=get(word.application.Get(),L"UndoRecord");bool record=false,active=false,wrote=false;ComPtr<IDispatch> activeObject;NativeAsset removed;std::vector<unsigned char> native;std::wstring output;DocumentState currentState;
+            auto undo=get(word.application.Get(),L"UndoRecord");bool record=false,active=false;ComPtr<IDispatch> activeObject;NativeAsset removed;std::vector<unsigned char> native;std::wstring output;DocumentState currentState;
             short importKind{};
             std::wstring preparedInput;
             std::vector<TexMathMLFix> texFixes;
@@ -428,10 +427,15 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
             ComPtr<IDispatch> finishedText,completedShape;
             try{
                 if(!connected){if(!api.initialized){if(scanOptions.progress)std::puts("UI_PHASE CONNECTING_MATHTYPE");require(api.init(0,10)>0,"Initialize experimental MathType");api.initialized=true;taskMathTypeConnected();}if(!fast)defaults=readDefaultPrefs(api);connected=true;}
-                if(reverse){if(scanOptions.progress)std::puts("UI_PHASE FORMULA_EXPORTING");removed=fast?std::move(target.asset):rangeNativeAsset(sourcePackage);output=exportedInner(exportNativeTex(api,nativePayload(removed.equation)),item.display,fast);output=(item.display?(dollar?L"$$":L"\\["):L"$")+output+(item.display?(dollar?L"$$":L"\\]"):L"$");}
+                if(reverse){
+                    if(scanOptions.progress)std::puts("UI_PHASE FORMULA_EXPORTING");
+                    removed=fast?std::move(target.asset):rangeNativeAsset(sourcePackage);
+                    output=exportedInner(exportNativeTex(api,nativePayload(removed.equation)),item.display);
+                    output=(item.display?(dollar?L"$$":L"\\["):L"$")+output+(item.display?(dollar?L"$$":L"\\]"):L"$");
+                }
                 else{
                     if(scanOptions.progress)std::puts("UI_PHASE FORMULA_PREPARING");
-                    preparedInput=prepareInput(word,target,sourcePackage,stylesheet,fast,timings,importKind,texFixes);
+                    preparedInput=prepareInput(word,target,sourcePackage,stylesheet,timings,importKind,texFixes);
                     const short cacheKind=texFixes.empty()?importKind:3;
                     finished=finishedFormulas.try_emplace(std::make_tuple(cacheKind,item.display,texFixes.empty()?preparedInput:item.inner)).first;
                     if(finished->second.shape){
@@ -450,7 +454,6 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
                 // 首次真正写入前建立检查点；无目标或仅有拒绝项时不复制整份文件。
                 if(!fast&&!checkpoint){if(scanOptions.progress)std::puts("UI_PHASE FORMULA_CHECKPOINT");checkpoint=std::make_unique<ConversionCheckpoint>(path,L".experimental-checkpoint");}
                 invoke(word.document.Get(),L"Activate",DISPATCH_METHOD);invoke(undo.Get(),L"StartCustomRecord",DISPATCH_METHOD,{L"实验性公式替换"});record=true;
-                wrote=true;
                 if(reverse){if(scanOptions.progress)std::puts("UI_PHASE FORMULA_REPLACING");invoke(range.Get(),L"Text",DISPATCH_PROPERTYPUT,{output.c_str()});}
                 else{
                     invoke(range.Get(),L"Text",DISPATCH_PROPERTYPUT,{L""});invoke(range.Get(),L"Collapse",DISPATCH_METHOD,{1L});
@@ -463,7 +466,11 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
                         if(scanOptions.progress)std::puts("UI_PHASE FORMULA_IMPORTING");
                         {ScopedConversionTiming timing(timings,importKind==2?ConversionMetric::MathmlImport:ConversionMetric::TexImport);
                         require(preparedInput.size()<=LONG_MAX&&api.write(activeObject.Get(),importKind,preparedInput.c_str(),static_cast<long>(preparedInput.size()))==0,"Experimental equation import");}
-                        if(!fast){if(scanOptions.progress)std::puts("UI_PHASE FORMULA_VERIFYING");native=readNative(api,activeObject.Get());require(native!=empty&&native.size()>empty.size(),"Experimental equation contains native data");}
+                        if(!fast){
+                            if(scanOptions.progress)std::puts("UI_PHASE FORMULA_VERIFYING");
+                            native=readNative(api,activeObject.Get());require(native!=empty&&native.size()>empty.size(),"Experimental equation contains native data");
+                            verifyImportedStructure(api,native,preparedInput,importKind==2);
+                        }
                         if(scanOptions.progress)std::puts("UI_PHASE FORMULA_CLOSING");
                         require(api.close(OLECLOSE_NOSAVE,activeObject.Get())==0,"Close experimental converted equation");active=false;
                         completedShape=std::move(shape);
@@ -506,7 +513,11 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
             }catch(const std::exception& error){if(scanOptions.progress)std::puts("UI_PHASE FORMULA_RECOVERING");ScopedConversionTiming recoveryTiming(timings,ConversionMetric::ExperimentalRecovery);std::printf("EXPERIMENTAL_ITEM_FAILURE %s\n",error.what());if(active)require(api.close(OLECLOSE_NOSAVE,activeObject.Get())==0,"Close failed experimental equation");if(record)invoke(undo.Get(),L"EndCustomRecord",DISPATCH_METHOD);
                 // 撤销或恢复 XML 后，下一式应从当前文档重新建立缓存。
                 finishedFormulas.clear();
-                if(fast?wrote:(text(root,L"Text")!=beforeText||sourceSignature(sliceRange(root,item.span.start,item.span.end).Get(),true)!=beforeXml)){
+                // 首次写入被拒时，自定义记录为空。只在目标确实变化后恢复，避免撤销上一条成功公式。
+                const bool changed=fast
+                    ? record&&(integer(root,L"End")!=rootEnd||text(sliceRange(root,item.span.start,item.span.end).Get(),L"Text")!=item.source)
+                    : text(root,L"Text")!=beforeText||sourceSignature(sliceRange(root,item.span.start,item.span.end).Get(),true)!=beforeXml;
+                if(changed){
                     if(target.kind==L"OMML"){
                         auto replacement=sliceRange(root,item.span.start,item.span.end+integer(root,L"End")-rootEnd);invoke(replacement.Get(),L"InsertXML",DISPATCH_METHOD,{sourcePackage.c_str()});
                         const long extra=integer(root,L"End")-rootEnd;

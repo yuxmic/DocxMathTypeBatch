@@ -26,9 +26,8 @@ inline bool structuredMultiline(const std::wstring& value) {
             value.find(std::wstring(L"\\begin{") + name + L"*}") != std::wstring::npos) return true;
     return false;
 }
-// 只检查基本语法与环境配对，支持度仍由 MathType 的导入结果判定。
-inline std::wstring lexicalReason(const std::wstring& inner,bool fast=false) {
-    if(fast)return {};
+// 三档共用的低成本检查。在任何替换之前拒绝不完整的公式和 TeX 注释。
+inline std::wstring lexicalReason(const std::wstring& inner) {
     if (whitespaceOnly(inner)) return L"EMPTY";
     if (inner.find_first_of(L"\f\a") != std::wstring::npos ||
         (inner.find_first_of(L"\r\n\v") != std::wstring::npos && !structuredMultiline(inner))) return L"UNSUPPORTED_LINE_BREAK";
@@ -56,10 +55,55 @@ inline std::wstring lexicalReason(const std::wstring& inner,bool fast=false) {
     return environments.empty() ? L"" : L"UNBALANCED_ENVIRONMENTS";
 }
 
-// 只识别括号内的数字及章-序号；单位、说明和数学表达式不作为手动编号。
+// 价格范围占用两个美元符。单个价格后接公式时，第二个美元符仍是公式起点。
+enum class CurrencyMatch { None, Pair, BeforeFormula };
+inline std::wstring_view skipPriceSpace(std::wstring_view value) {
+    const auto pos=value.find_first_not_of(L" \t\u00a0\u202f\u3000");
+    return pos==value.npos?std::wstring_view{}:value.substr(pos);
+}
+inline bool startsAmount(std::wstring_view text){
+    text=skipPriceSpace(text);
+    return !text.empty()&&text.front()>=L'0'&&text.front()<=L'9';
+}
+inline CurrencyMatch currencyMatch(std::wstring_view inner,std::wstring_view following,bool hasClosingDollar=true){
+    if(!startsAmount(inner))return CurrencyMatch::None;
+    inner=skipPriceSpace(inner);
+    size_t i=1;
+    while(i<inner.size()){
+        if((inner[i]==L','||inner[i]==L'.')&&i+1<inner.size()&&iswdigit(inner[i+1]))++i;
+        if(!iswdigit(inner[i]))break;
+        ++i;
+    }
+    auto rest=skipPriceSpace(inner.substr(i));
+    if(!rest.empty())rest=rest.substr(0,rest.find_last_not_of(L" \t\u00a0\u202f\u3000")+1);
+    const bool tight=!following.empty()&&skipPriceSpace(following).size()==following.size();
+    following=skipPriceSpace(following);
+    const bool nextPrice=startsAmount(following);
+    // 后一式转成嵌入对象后，扫描会截止在对象边界。同一笔金额须保留相同的拒绝原因。
+    if(rest.size()==1&&std::wstring_view(L"-–—~～至到、，").find(rest.front())!=rest.npos)
+        return nextPrice?CurrencyMatch::Pair:CurrencyMatch::None;
+    // 保留普通句中的价格，避免截走 “Cost $10, then $x$” 里的 $x$。
+    const bool prose=rest.empty()||std::wstring_view(L",.;:，。；：、").find(rest.front())!=rest.npos||
+        rest==L"and"||rest==L"to"||rest==L"or"||rest==L"then"||rest==L"至"||rest==L"到";
+    if(prose&&rest.find_first_of(L"\\^_{}=+*/<>")==rest.npos){
+        if(!hasClosingDollar)return CurrencyMatch::BeforeFormula;
+        const auto end=following.find(L'$');
+        if(tight&&end!=following.npos&&end>0&&!iswspace(following[end-1])&&
+           (!rest.empty()||iswspace(inner.back())))return CurrencyMatch::BeforeFormula;
+        if(nextPrice)return CurrencyMatch::Pair;
+    }
+    return CurrencyMatch::None;
+}
+
+// 相邻公式共用一串美元符。已知前式宽度，并且后式也有结束标记时才拆分。
+inline bool adjacentDollars(size_t opening,size_t count,bool hasClosingMarker) {
+    return opening>=1&&opening<=2&&count>opening&&count<=opening+2&&hasClosingMarker;
+}
+
+// 尾号与公式之间必须有空格或制表符。紧邻公式的 (2) 可能是函数参数。
 inline bool manualEquationNumber(const std::wstring& value) {
-    const auto first=value.find_first_not_of(L" \t\r\n\v\f\u00a0\u3000"),last=value.find_last_not_of(L" \t\r\n\v\f\u00a0\u3000");
-    if(first==std::wstring::npos||last<=first+1)return false;
+    const auto first=value.find_first_not_of(L" \t\u00a0\u3000"),last=value.find_last_not_of(L" \t\r\n\u00a0\u3000");
+    if(first==std::wstring::npos||last==std::wstring::npos||!first||last<=first+1)return false;
     if(!((value[first]==L'('&&value[last]==L')')||(value[first]==L'（'&&value[last]==L'）')))return false;
     bool digit=false;
     for(auto i=first+1;i<last;++i){
@@ -243,6 +287,8 @@ inline std::wstring compatibleTex(std::wstring value,std::vector<TexMathMLFix>* 
             const auto command=value.substr(i+1,finish-i-1);
             for(const auto& alias:aliases)if(command==alias.first){replacements.push_back({i,finish-i,alias.second});break;}
             if(fixes){
+                // 这两个命令会被原生导入器写成可见的命令文字，不能丢掉边框后算作成功。
+                require(command!=L"boxed"&&command!=L"fbox","UNPARSED_TEX_COMMAND");
                 for(const auto& accent:mathmlAccents)if(command==accent.first){
                     if(command==L"overbracket"||command==L"overarc"){
                         auto after=finish;
@@ -331,11 +377,12 @@ inline std::wstring compatibleTex(std::wstring value,std::vector<TexMathMLFix>* 
 inline CompatibleTexInput compatibleTexInput(std::wstring value) {
     CompatibleTexInput input;
     input.tex=compatibleTex(std::move(value),&input.fixes);
+    require(std::all_of(input.tex.begin(),input.tex.end(),[](wchar_t c){return c<=127;}),"UNSUPPORTED_NON_ASCII_TEX");
     return input;
 }
 
-inline std::wstring exportedInner(const std::string& value, bool display,bool fast=false) {
-    require(fast||std::all_of(value.begin(), value.end(), [](unsigned char c) {return c < 128;}), "UNSUPPORTED_NON_ASCII_EXPORT");
+inline std::wstring exportedInner(const std::string& value, bool display) {
+    require(std::all_of(value.begin(), value.end(), [](unsigned char c) {return c < 128;}), "UNSUPPORTED_NON_ASCII_EXPORT");
     std::wstring tex(value.begin(), value.end());
     const auto first = tex.find_first_not_of(L" \t\r\n"), last = tex.find_last_not_of(L" \t\r\n");
     require(first != std::wstring::npos, "EMPTY_NATIVE_EXPORT"); tex = tex.substr(first, last - first + 1);
@@ -367,9 +414,9 @@ inline std::wstring exportedInner(const std::string& value, bool display,bool fa
         inner.replace(at,malformed.size(),corrected);
         at+=corrected.size();
     }
-    require(lexicalReason(inner,fast).empty(), "UNSUPPORTED_OR_INVALID_NATIVE_EXPORT");
+    require(lexicalReason(inner).empty(), "UNSUPPORTED_OR_INVALID_NATIVE_EXPORT");
     // 嵌套定界符会让保存后的扫描拆出多个公式，导出前拒绝以便只保留当前对象。
-    for(size_t i=0;!fast&&i<inner.size();++i){
+    for(size_t i=0;i<inner.size();++i){
         if(inner[i]==L'\\'&&i+1<inner.size()){require(std::wstring_view(L"[]()").find(inner[++i])==std::wstring_view::npos,"UNSUPPORTED_OR_INVALID_NATIVE_EXPORT");continue;}
         require(inner[i]!=L'$',"UNSUPPORTED_OR_INVALID_NATIVE_EXPORT");
     }

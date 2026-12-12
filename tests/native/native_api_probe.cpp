@@ -686,8 +686,13 @@ int wmain(int argc, wchar_t** argv) {
             require(sourceSignature(L"<pkg><w:body><w:p w:rsidR=\"1\"><w:r ObjectID=\"2\"/></w:p></w:body></pkg>",true)==
                     L"<w:body><w:p><w:r/></w:p></w:body>","Signature from cached source XML");
             // 快速模式显式跳过语法预检，默认参数继续使用常规严格规则。
-            require(lexicalReason(L"x{ % invalid",true).empty(),"Fast conversion skips lexical verification");
-            require(!lexicalReason(L"x{ % invalid").empty(),"Default conversion retains lexical verification");
+            require(!lexicalReason(L"x{ % invalid").empty(),"All modes reject invalid input");
+            require(!manualEquationNumber(L"(2)")&&!manualEquationNumber(L"（2）")&&
+                    manualEquationNumber(L"\t(2)")&&manualEquationNumber(L"  （3-2）"),"Protect arguments and accept separated numbers");
+            require(currencyMatch(L" 10 - ",L" 20")==CurrencyMatch::Pair&&currencyMatch(L"10.50 to ",L"9")==CurrencyMatch::Pair&&
+                    currencyMatch(L"10, then ",L"x$")==CurrencyMatch::BeforeFormula&&
+                    currencyMatch(L"10, then ",{},false)==CurrencyMatch::BeforeFormula&&
+                    currencyMatch(L"10+x",L"2")==CurrencyMatch::None,"Preserve prices without consuming the next formula");
             std::wstring sample=L"\\begin{align*}a&=\\bm{x}+\\mathup{y}\\\\c&=\\lvert z\\rvert\\end{align*}";sample.append(900,L'x');
             LARGE_INTEGER frequency{},before{},after{};require(QueryPerformanceFrequency(&frequency)&&QueryPerformanceCounter(&before),"Start text rewrite timing");
             size_t checksum{};constexpr size_t count=10000;for(size_t i=0;i<count;++i)checksum+=compatibleTex(sample).size();

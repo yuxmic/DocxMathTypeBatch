@@ -115,7 +115,15 @@ try{
         $mode=if($UltraConversion){'Ultra'}elseif($FastConversion){'Fast'}else{'Standard'}
         $verification=if($UltraConversion){'ULTRA_UNVERIFIED'}elseif($FastConversion){'FAST_UNVERIFIED'}else{'STANDARD_VERIFIED'}
         $finished=[ordered]@{SchemaVersion=1;Event='FINISHED';Status=$report.Status;ExitCode=0;ApplicationVersion=$report.ApplicationVersion;ConvertOmml=$(if($UltraConversion){-not $reverse}else{$report.ConvertOmml});FastConversion=[bool]$report.FastConversion;ConversionMode=$mode;VerificationMode=$verification;Validation=$report.Validation;Output=$outputFile;ReportPath=$reportPath;TaskDirectory=$task;StopFile=$stopFile;LogPath=$logPath;Targets=$report.Targets;Succeeded=$report.Succeeded;FailedPreserved=$report.FailedPreserved;FailedUnverified=$report.FailedUnverified;RejectedPreserved=$report.RejectedPreserved;NotAttempted=$report.NotAttempted;NumbersAdded=$report.NumbersAdded;NumbersUpdated=$report.NumbersUpdated;NumberReferencesUpdated=$report.NumberReferencesUpdated;ExistingDisplaysFormatted=$report.ExistingDisplaysFormatted;Issues=$issues;Warnings=$warnings;LayoutWarningsChecked=[bool]$report.LayoutWarningsChecked;LayoutWarningScope=$report.LayoutWarningScope;PreservedItems=$preserved;OriginalFileBytesUnchanged=$report.OriginalFileBytesUnchanged;WordStarted=$report.WordStarted;WordReopenVerified=$report.WordReopenVerified;MathematicalEquivalenceVerified=$false}
-        if($reverse){$finished['ExportedMathType']=$report.ExportedMathType;$finished['NormalizedLatex']=$report.NormalizedLatex;$finished['KeepRightNumbers']=$report.KeepRightNumbers;$finished['DisplayDelimiter']=$report.DisplayDelimiter}
+        if($reverse){
+            $finished['ExportedMathType']=$report.ExportedMathType
+            $finished['NormalizedLatex']=$report.NormalizedLatex
+            $finished['KeepRightNumbers']=$report.KeepRightNumbers
+            $finished['DisplayDelimiter']=$report.DisplayDelimiter
+            $finished['NumbersRemoved']=$report.NumbersRemoved
+            $finished['NumberReferencesFrozen']=$report.NumberReferencesFrozen
+        }
+        if($extension -ieq '.doc'){$finished['LegacyBodyAndMathTypeVerified']=$report.LegacyBodyAndMathTypeVerified}
         if($targeted){$finished['TargetedBodyConversion']=$true;$finished['SelectedTargetIds']=$TargetId;$finished['UnselectedFormulas']=$report.UnselectedFormulas}
         Write-ConverterJson $finished
     }
