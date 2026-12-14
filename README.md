@@ -1,17 +1,19 @@
 # DocxMathTypeBatch · Word 公式批量转换与编号
 
-[![下载 v0.1.8](https://img.shields.io/badge/release-v0.1.8-087f8c)](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.1.8)
+[![下载 v0.2.0](https://img.shields.io/badge/release-v0.2.0-087f8c)](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.0)
 ![Windows 10 和 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)
-[![AI Agent Skill v0.2.5](https://img.shields.io/badge/Agent%20Skill-v0.2.5-555)](#只想改其中几条公式)
+[![AI Agent Skill v0.3.0](https://img.shields.io/badge/Agent%20Skill-v0.3.0-555)](#让-ai-处理公式和编号)
 [![MIT License](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 
 **把整篇 Word 论文里的 LaTeX 和 Word 原生公式，一次转成可双击编辑的 MathType 公式。**
 
-**按标题智能分章，补齐漏号，同步更新 Word 交叉引用。** 改稿时在两式之间插入新公式，后续编号和引用可以一起重排。需要源码时，也能把 MathType 批量转回 LaTeX，保留在原来的正文位置。
+**改稿后，公式编号和正文引用一起更新。** 程序能按标题分章、补齐漏号，还能把手打的“见式(2.12)”关联到对应公式。需要 LaTeX 源码时，也能把 MathType 批量导回原文位置。
 
-**[下载 Windows 中文版 ZIP](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.8/DocxMathTypeBatch-v0.1.8-win-x64.zip)** · [只下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.8/DocxMathTypeBatch.exe) · [下载 Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.8/docx-latex-to-mathtype-skill-v0.2.5.zip) · [完整使用说明](docs/使用说明.md)
+**v0.2.0 新增** [关联手打引用](#改稿后怎么让公式编号和引用一起变)和[独立 AI 引擎](#让-ai-处理公式和编号)。可以让 AI 先列出漏号、错号，确认后只修编号，也可以一次完成公式转换、按章编号和引用更新。[查看本次更新](CHANGELOG.md#v020)
 
-[转换前后对照](#在-word-里怎么写公式) · [按章编号示例](#改稿后怎么让公式编号和引用一起变) · [千条公式实测](#一千条公式需要多久) · [只转换指定公式](#只想改其中几条公式)
+**[下载 Windows 中文版 ZIP](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/DocxMathTypeBatch-v0.2.0-win-x64.zip)** · [只下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/DocxMathTypeBatch.exe) · [下载 Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/docx-latex-to-mathtype-skill-v0.3.0.zip) · [完整使用说明](docs/使用说明.md)
+
+[转换前后对照](#在-word-里怎么写公式) · [按章编号示例](#改稿后怎么让公式编号和引用一起变) · [千条公式实测](#一千条公式需要多久) · [让 AI 处理公式](#让-ai-处理公式和编号)
 
 ## 第一次用，怎么操作
 
@@ -26,6 +28,7 @@
 | 把 LaTeX 和 Word 自带公式一起转成 MathType | 选 **LaTeX → MathType**，点 **开始转换**。默认处理所有正文，字号、行距跟随原文，不加右编号 |
 | 转换时从 `(1)` 开始连续编号 | 把 **行外右编号** 改为 **添加右编号**，再点 **开始转换**。需要从 `(28)` 接着排，可在 **转换设置 → 高级设置** 指定起始序号 |
 | 把论文按章排成 `(1-1)`、`(1-2)`、`(2-1)` | 先完成转换，保留列表中的条目，再选 **智能分章并编号**，点 **编号处理**。已有 MathType 的文档可直接做这一步 |
+| 把正文手打的“式(2.12)”改成能随编号更新的交叉引用 | 转换前勾选 **关联手打引用**，转换后在同一条目上点 **编号处理**。公式已是 MathType 时，勾选后直接点 **编号处理** |
 | 把 MathType 转回 LaTeX | 切到 **MathType → LaTeX**，选行外定界符，点 **开始转换**。**要保留编号和交叉引用，请先打开“保留右编号”** |
 
 **原件保留，结果另存。** 默认在原文件旁生成 `论文_MathType.docx` 或 `论文_LaTeX.docx`，重名时自动加序号。也可指定目录和后缀。输入 `.doc` 时，输出仍为 `.doc`。
@@ -37,7 +40,7 @@
 <details>
 <summary>展开查看主界面示例，找到“开始转换”和“编号处理”两个按钮</summary>
 
-下图为 v0.1.7 界面。v0.1.8 增加了副本标记和处理数量提示。
+需要关联正文手打的公式号时，请先勾选 **关联手打引用**。转换后保持勾选，再点 **编号处理**。
 
 ![中文主界面。右上方选择转换方向，右下方可单独编号或开始转换](docs/images/ui-main.png)
 
@@ -75,11 +78,13 @@
 | 正文中引用这条公式的 Word 交叉引用 | 由式 (2-2) 可得 | 由式 **(2-3)** 可得 |
 | 第 3 章第一条公式 | `(3-1)` | `(3-1)` |
 
-程序结合 Word 标题样式、自动编号和常见手打标题识别章节。例如 `2 研究内容` 和 `2.1 研究目标` 分别对应章和节。程序会按编号格式设置 MathType 的隐藏章节标记。生成的原生编号可继续用 MathType 更新或追加。正文中通过 Word 的 `REF` 域引用完整编号的普通交叉引用可以同步更新，直接打字写下的“式 (2-2)”需要手动改。
+程序结合 Word 标题样式、自动编号和常见手打标题识别章节。例如 `2 研究内容` 和 `2.1 研究目标` 分别对应章和节。程序会按编号格式设置 MathType 的隐藏章节标记。生成的原生编号可继续用 MathType 更新或追加。正文中通过 Word 的 `REF` 域引用完整编号的普通交叉引用可以同步更新。
+
+**关联手打引用** 默认关闭。勾选后，程序在转换时保留公式旁的旧号，编号时将正文中能唯一对应到旧号的“式(2.12)”等文字改成 Word 交叉引用。旧号重复或找不到时，保留原文并在日志中提示。图号、表号和单独的括号数字保持原样。
 
 - **按章或按节**。点 **编号处理设置 → 高级设置**。默认 `(#C1-#E1)` 按章连续计数，改成 `[#C1.#S1-#E1]` 可按节显示为 `[2.1-1]`。章号、节号、式号还可使用字母或罗马数字。
 - **沿用已有章节设置**。文档已经用 MathType 划好了章节，选 **仅重建编号**，沿用现有章节标记并补齐缺号。
-- **整理旧稿**。正文独立公式末尾用空格或 Tab 隔开的 `(27)`、`（3-2）` 等手打尾号可识别并清理。正向转换即使不加新编号，也可能清掉这类尾号。想保留编号体系时，请选好编号方式并核对副本。
+- **整理旧稿**。正文独立公式末尾用空格或 Tab 隔开的 `(27)`、`（3-2）` 等手打尾号可识别并清理。默认转换即使不加新编号，也可能清掉这些尾号。正文引用了旧号时，请在转换前勾选 **关联手打引用**。
 
 编号处理面向正文独立成段的 MathType 公式。行内式和表格内的公式不参与。复杂段落可能跳过，详情见该文档的日志。
 
@@ -123,19 +128,24 @@
 
 > **还要在 Word 里继续改稿时，建议打开“保留右编号”。** 该选项默认关闭。程序只清理本次成功处理且能确认归属的正文独立公式编号，将相关交叉引用保留为当前显示的文字。未选中或导出失败的公式保留编号。打开后可保留全部编号、章节符和可更新的引用域。
 
-## 只想改其中几条公式
+## 让 AI 处理公式和编号
 
-图形界面适合按文档和行内、行外范围处理。配套的 **Agent Skill** 还能让本机 AI 助手先扫描公式，再按清单指定具体位置。同一个 `$x_i$` 出现多次，也能只改选中的那一处。
+[下载完整 Skill v0.3.0](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/docx-latex-to-mathtype-skill-v0.3.0.zip)，解压后将整个 `docx-latex-to-mathtype` 文件夹放进本机 Agent 的 Skill 目录，重新加载。升级时请替换整个文件夹。包内自带独立引擎，无需另装桌面版转换器。[安装和调用说明](docs/使用说明.md#使用-agent-自动调用)
 
-> 先只读扫描《论文.docx》，列出每一处 `$x_i$` 的清单 ID、段落和前后文，等我确认。
->
-> 只把清单里 ID 为 2 和 5 的公式转成 MathType，其他公式和现有编号保持原样，结果另存为新文档。
+把文件交给能在 Windows 本机执行程序的 AI 助手，直接说明想要的结果。可以参考下面的说法。
 
-[下载完整 Skill v0.2.5](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.1.8/docx-latex-to-mathtype-skill-v0.2.5.zip)，把其中的 `docx-latex-to-mathtype` 文件夹放入所用 Agent 的 Skill 目录并重新加载。包内已含转换器，需要 Word、MathType 和 Windows PowerShell 5.1 或 PowerShell 7。指定单条公式使用标准正向模式，执行前会复核原文件和所选内容。[安装说明](docs/使用说明.md#使用-agent-自动调用) · [按清单选择公式的调用示例](skills/docx-latex-to-mathtype/references/cli.md#只转换指定公式)
+| 任务 | 可以这样说 |
+| --- | --- |
+| 整篇论文转换 | 把正文里的 LaTeX 和 Word 公式转为 MathType，按论文标题分章，编号统一为 (章号-公式序号)，同步更新正文交叉引用，另存一份。 |
+| 只检查 | 先检查现有 MathType 公式的漏号和错号，按段落列出旧号和建议编号，暂时不要改文档。 |
+| 只修编号 | 沿用原来的章号，补齐漏号，修复编号顺序，更新引用，保留所有公式对象。 |
+| 只改几处 | 只读扫描第三章，列出每个 `$x_i$` 的位置和上下文。等我指定清单 ID 后，只转换选中的几处。 |
+
+检查和重排 DOCX 中已有的 MathType 编号无需启动 Word 或 MathType。标准转换需要 Word 和 MathType，旧版 DOC 需要 Word。按清单选定公式使用标准正向转换，原文保存过修改后应重新扫描。
 
 ## 使用条件与边界
 
-- Windows 10 需 1703 或更高版本。请确保 Word 和 MathType 已安装并正确注册，包含适配 64 位 Word 的组件。程序尚未签名，请从[本项目发布页](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.1.8)获取。
+- Windows 10 需 1703 或更高版本。标准转换需安装并正确注册 64 位桌面版 Word 和完整 MathType。程序尚未签名，请从[本项目发布页](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.0)获取。
 - 旧版 `.doc` 会借助 Word 临时转换并写回同格式副本。含宏、打开密码、限制编辑或未处理修订的文档，请先在副本中处理相应限制。[支持范围和常见问题](docs/使用说明.md)
 - 支持常见 LaTeX 数学语法。图片中的公式无法直接转换。含不支持的字符、自定义宏或复杂结构的公式可能保留原式。转换后请重点检查复杂公式、编号和分页，尤其是快速和极速结果。
 

@@ -1,0 +1,20 @@
+# 只格式化本次修改的 C++ 模块。保留有先后依赖的 Windows 头文件顺序。
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 116
+SortIncludes: Never
+IncludeBlocks: Preserve
+AccessModifierOffset: -4
+NamespaceIndentation: None
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+DerivePointerAlignment: false
+BinPackParameters: false
+ReflowComments: false

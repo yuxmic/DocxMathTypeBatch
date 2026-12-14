@@ -60,7 +60,6 @@ struct BodyResult {
     ExperimentalSourceLocations experimentalSourceLocations;
     std::wstring experimentalSkip;
     NumberingSummary numbering;
-    size_t total{},completed{},succeeded{};
     bool savedNative{};
 };
 ScanResult scanReverseDocument(IDispatch* document,const ScanOptions& options={});

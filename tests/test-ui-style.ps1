@@ -161,6 +161,16 @@ function Assert-NumberModes {
         if($hit -ne $target -or [StyleCheck]::SendMessage($basic,0xf0,0,0).ToInt32() -ne [int]($target -eq $basic) -or
             [StyleCheck]::SendMessage($smart,0xf0,0,0).ToInt32() -ne [int]($target -eq $smart)){throw '编号处理方式未随点击互斥切换。'}
     }
+    # 手打引用独立于编号方式。转换时保留旧号，取消勾选后恢复原下拉框。
+    $link=[StyleCheck]::GetDlgItem($styleWindow,160)
+    $add=[StyleCheck]::GetDlgItem($styleWindow,137)
+    $note=[StyleCheck]::GetDlgItem($styleWindow,161)
+    if([StyleCheck]::Text($link) -ne '关联手打引用' -or [StyleCheck]::SendMessage($link,0xf0,0,0).ToInt32()){throw '手打引用应默认关闭。'}
+    foreach($checked in $true,$false){
+        [void][StyleCheck]::SendMessage($link,0xf5,0,0)
+        if([StyleCheck]::IsWindowVisible($note) -ne $checked -or [StyleCheck]::IsWindowVisible($add) -eq $checked -or
+           [StyleCheck]::SendMessage($smart,0xf0,0,0).ToInt32() -ne 1){throw '保留旧号提示、右编号下拉框或分章选择异常。'}
+    }
 }
 function Assert-SuffixVisible([string]$Frame) {
     # 直接检查后缀首字符“_”实际画出的横线，文字值本身不能证明下半行没有被裁切。

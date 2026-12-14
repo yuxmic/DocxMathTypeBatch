@@ -21,6 +21,8 @@ cd DocxMathTypeBatch
 
 构建使用原生 C++17 和静态运行库。实际转换另需已安装并注册的 64 位桌面 Word 和完整 MathType；运行程序无需 Python 或 .NET。
 
+单独开发 Skill 时运行 `.\build.ps1 -Target Agent`，生成 `skills/docx-latex-to-mathtype/bin/DocxMathTypeEngine.exe`。编号链路的定向检查为 `.\tests\test-agent-numbering.ps1 -SkipBuild`。
+
 ## 选择相关检查
 
 Python 仅用于开发测试。先安装测试依赖，再按改动范围选择检查：
@@ -42,6 +44,7 @@ python -m pip install -r requirements-dev.txt
 ## 提交改动
 
 - 一次解决一个明确问题，沿用现有模块和接口；脚本中的必要注释使用中文。
+- 新增 C++ 文件遵循项目根目录的 `.clang-format`，修改旧文件时只格式化涉及的代码段。共享的识别规则维护在 `src/conversion/`，Word 范围和 DOCX 节点的定位在各自的适配代码中完成。
 - 新增公开文件时，同时维护 `upload-files.txt` 和 `.gitignore` 的逐文件规则；新增文件类型还需调整 `check-upload.ps1` 的明确放行范围。公开截图只使用合成样本。
 - 提交前运行 `.\check-upload.ps1`，确认待提交文件只有本次改动。程序、Skill 内置 EXE 和 ZIP 属于构建或发布产物，不随源码提交。
 - Pull Request 说明问题、最终行为、实际运行的检查及尚未验证的范围。涉及界面或版式时附合成样本截图；无需为了文档改动运行整套 Office 回归。

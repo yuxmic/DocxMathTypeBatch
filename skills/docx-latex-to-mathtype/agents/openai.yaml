@@ -1,4 +1,4 @@
 interface:
-  display_name: "DOCX LaTeX ↔ MathType"
-  short_description: "使用包内转换器处理 Word 公式、额外位置和编号，交付完整或部分完成结果"
-  default_prompt: "使用 $docx-latex-to-mathtype 的包内转换器，按要求转换这份 DOCX 的公式和编号，检查并交付结果。"
+  display_name: "Word 公式转换与智能编号"
+  short_description: "转换 LaTeX、Word 和 MathType 公式，自动分章编号、补号并更新交叉引用"
+  default_prompt: "使用 $docx-latex-to-mathtype 将论文正文公式转为 MathType，按标题分章编号，更新正文交叉引用，另存副本并报告结果。"

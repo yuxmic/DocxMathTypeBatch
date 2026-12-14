@@ -1,6 +1,7 @@
 // 即时处理沿用转换界面的编号格式，任务结果独立统计。
 #pragma once
 #include "layout_options.h"
+#include <vector>
 
 enum class InstantAction { None, RemoveNumbers, AddRightNumbers, InsertChapterBreaks, FormatNumbers, RebuildNumbers };
 inline constexpr wchar_t defaultRebuildNumberFormat[]=L"(#C1-#E1)";
@@ -11,10 +12,19 @@ struct InstantOptions {
     bool recognizeHeadings{};
 };
 
+// 只有请求逐式检查的调用者收集原编号与建议编号，正文段落从 1 开始。
+struct NumberReview {
+    struct Row {size_t paragraph;std::wstring before,after,status,reason;};
+    std::vector<Row> rows;
+    size_t missing{},manual{},renumbered{},unknown{},headings{};
+    size_t linked{},unlinked{};
+    bool audit{},linkTextReferences{};
+};
 struct InstantResult {
     size_t changed{}, skipped{}, references{}, chapterBreaks{}, formatted{}, removedBreaks{};
     bool hiddenChanged{};
     size_t unresolvedHeadings{},unmappedBookmarks{},defaultStarts{};
+    NumberReview* review{};
 };
 
 inline const wchar_t* instantName(InstantAction action) {

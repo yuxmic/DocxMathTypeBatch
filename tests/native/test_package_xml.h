@@ -11,14 +11,14 @@ void ultraSourceSelfTest(){
         L"<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:t>$field$</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r><w:r><w:t>$a$</w:t><w:tab/><w:t>$b$</w:t></w:r></w:p>"
         L"</w:body></w:document>");
     check(doc->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Ultra source test namespaces");UltraResult result;auto list=candidates(doc.Get(),result);
-    require(list.size()==10&&result.remaining==4&&list[0].source==L"x+1"&&list[1].source==L"y"&&!list[0].display&&list[2].display,"Scan split runs, mixed formulas and excluded regions");
+    require(list.size()==10&&result.remaining==4&&list[0].source==L"x+1"&&list[1].source==L"y"&&!list[0].display&&!list[2].display,"Scan split runs, mixed formulas and excluded regions");
     require(!list[3].display&&list[5].display&&list[6].display&&list[7].display,"Classify inline and display OMML");
     for(size_t i=list.size();i-->0;){auto run=importXml(doc.Get(),L"<w:r><w:object marker='"+std::to_wstring(i)+L"'/></w:r>");replaceCandidate(doc.Get(),list[i],run.Get());}
     require(nodes(doc.Get(),L"/w:document/w:body/w:p/w:r/w:object").size()==10&&nodes(doc.Get(),L"/w:document/w:body/w:p//m:oMath").empty(),"Replace every body formula independently");
     auto texts=nodes(doc.Get(),L"/w:document/w:body/w:p/w:r/w:t");std::wstring remaining;for(auto& text:texts)remaining+=nodeText(text.Get());
     require(remaining==L"A  B  C  Dmixed  and  end$field$","Preserve surrounding and field text");
-    require(nodes(doc.Get(),L"//w:sectPr").size()==1&&select(doc.Get(),L"/w:document/w:body/w:p[3]/w:pPr/w:sectPr")!=nullptr,"Keep section only on final split paragraph");
-    require(select(doc.Get(),L"/w:document/w:body/w:p[1]/w:r[w:t='A ']/w:rPr/w:b")&&select(doc.Get(),L"/w:document/w:body/w:p[3]/w:r[w:t=' D']/w:rPr/w:i"),"Preserve split run formats");
+    require(nodes(doc.Get(),L"//w:sectPr").size()==1&&select(doc.Get(),L"/w:document/w:body/w:p[1]/w:pPr/w:sectPr")!=nullptr,"Keep the section with the original mixed paragraph");
+    require(select(doc.Get(),L"/w:document/w:body/w:p[1]/w:r[w:t='A ']/w:rPr/w:b")&&select(doc.Get(),L"/w:document/w:body/w:p[1]/w:r[w:t=' D']/w:rPr/w:i"),"Preserve split run formats");
     require(nodes(doc.Get(),L"//w:tbl//m:oMath").size()==1&&nodeText(select(doc.Get(),L"//w:tbl//w:t").Get())==L"$ignored$","Leave excluded tables intact");
     // 相邻定界符、金额和残缺的标记必须在同一轮扫描中分别计数。
     auto mixed=xmlDocument(L"<w:document "+std::wstring(namespaces)+LR"(><w:body>
@@ -29,11 +29,23 @@ void ultraSourceSelfTest(){
         </w:body></w:document>)");
     check(mixed->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Mixed delimiter namespaces");
     UltraResult issues;const auto valid=candidates(mixed.Get(),issues);
-    require(valid.size()==6&&valid[0].source==L"x"&&valid[1].source==L"y"&&valid[2].display&&valid[3].display&&
+    require(valid.size()==6&&valid[0].source==L"x"&&valid[1].source==L"y"&&!valid[2].display&&!valid[3].display&&
             valid[4].source==L"x"&&valid[5].source==L"10+x"&&issues.partial()&&issues.problems.size()==4&&
             issues.problems[0].reason==L"AMBIGUOUS_CURRENCY"&&issues.problems[1].reason==L"AMBIGUOUS_CURRENCY"&&
             issues.problems[2].reason==L"UNSUPPORTED_TEX_COMMENT"&&issues.problems[3].reason==L"UNMATCHED_OPEN",
             "Adjacent formulas remain distinct and rejected expressions have a reason");
+    // 与 Word 扫描使用相同的拒绝原因，金额后的反斜杠定界符仍可开启新公式。
+    auto boundaries=xmlDocument(L"<w:document "+std::wstring(namespaces)+LR"(><w:body>
+        <w:p><w:r><w:t>$$$$</w:t></w:r></w:p><w:p><w:r><w:t>价格 $10， \(x\)</w:t></w:r></w:p>
+        <w:p><w:r><w:t>[z\]</w:t></w:r></w:p><w:p><w:r><w:t>export PATH=$JAVA_HOME/bin:$PATH</w:t></w:r></w:p>
+        </w:body></w:document>)");
+    check(boundaries->setProperty(Value(L"SelectionNamespaces").v.bstrVal,Value(namespaces).v),"Boundary namespaces");
+    UltraResult boundaryIssues;
+    const auto formulas=candidates(boundaries.Get(),boundaryIssues);
+    require(formulas.size()==2&&formulas[0].source==L"x"&&!formulas[0].display&&
+            formulas[1].source==L"z"&&formulas[1].display&&boundaryIssues.problems.size()==2&&
+            boundaryIssues.problems[0].reason==L"EMPTY"&&boundaryIssues.problems[1].reason==L"AMBIGUOUS_CURRENCY",
+            "Share empty delimiter, currency, shell assignment and repaired bracket rules");
     // 同段只有一式才清理；扫描不写 DOM，未执行成功替换的候选保留旧编号。
     const std::vector<std::wstring> numbered={
         L"<w:r><w:t>  $x+1$     (27)  </w:t></w:r>",

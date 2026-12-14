@@ -32,8 +32,12 @@ inline ScanContexts readExactContexts(IDispatch* document,const ScanResult& resu
     return contexts;
 }
 
+#ifdef DOCX_MATH_AGENT
+std::vector<long> scanAgentChapters(const std::wstring& candidate,size_t count);
+#endif
+
 inline void writeReport(const std::wstring& path, const std::wstring& input, const ScanResult& result,
-                        const std::string& sourceSha256={},const ScanContexts& contexts={}) {
+                        const std::string& sourceSha256={},const ScanContexts& contexts={},const std::vector<long>& chapters={}) {
     const auto ready = std::count_if(result.items.begin(), result.items.end(), [](const ScanItem& item) { return item.ready; });
     std::string json = "{\n  \"Input\": " + quote(input) + ",\n  \"Scope\": \"MAIN_STORY_BODY_ONLY\",\n";
     json += "  \"Status\": \"" + std::string(result.protectedDocument ? "SKIPPED_PROTECTED_DOCUMENT" : "SCANNED") + "\",\n";
@@ -60,6 +64,8 @@ inline void writeReport(const std::wstring& path, const std::wstring& input, con
         if(!sourceSha256.empty())json+=",\"Kind\":"+quote(item.ommlOrdinal?L"OMML":L"LATEX")+
             ",\"FormulaStart\":"+std::to_string(item.span.start)+",\"FormulaEnd\":"+std::to_string(item.span.end)+
             ",\"Before\":"+quote(contexts.at(index).first)+",\"After\":"+quote(contexts.at(index).second);
+        if(!chapters.empty()&&chapters.at(item.paragraph-1)>0)
+            json+=",\"Chapter\":"+std::to_string(chapters.at(item.paragraph-1));
         json+=index+1==result.items.size()?"}\n":"},\n";
     }
     json += "  ]\n}\n";
@@ -104,10 +110,14 @@ inline ScanResult scanReadOnlyFile(const std::wstring& input, const std::wstring
         const auto contexts=options.exactTargets?readExactContexts(word.document.Get(),result):ScanContexts();
         require(text(get(word.document.Get(), L"Content").Get(), L"Text") == before, "Scanning leaves Word text unchanged");
         word.shutdown();
+        std::vector<long> chapters;
+#ifdef DOCX_MATH_AGENT
+        if(options.exactTargets&&!result.items.empty())chapters=scanAgentChapters(copy,result.paragraphStarts.size());
+#endif
         require(DeleteFileW(copy.c_str()) != 0, "Remove owned scan copy"); owned = false;
         require(CloseHandle(source) != 0, "Release scan source lock"); source = INVALID_HANDLE_VALUE;
         const auto staged=report+L".work-"+std::to_wstring(GetCurrentProcessId());taskReservePrivatePath(staged);
-        writeReport(staged, input, result,sourceSha256,contexts);taskMove(staged,report);
+        writeReport(staged, input, result,sourceSha256,contexts,chapters);taskMove(staged,report);
         taskCommit();
         return result;
     } catch (...) {

@@ -239,6 +239,12 @@ void compatibleMathML(IXMLDOMDocument2* dom,IXMLDOMNode* sourceEquation) {
     auto setGlyph=[](IXMLDOMNode* node,const std::wstring& glyph){
         check(node->put_text(Value(glyph.c_str()).v.bstrVal),"Set MathML accent glyph");
     };
+    // Word 使用 U+2219 的乘点在部分 MathType 字体中会显示为缺字菱形。
+    // 只规范独立的运算符，不改写说明文字、普通项目符号和顶饰。
+    if(formulaText.find(L'\u2219')!=std::wstring::npos){
+        for(const auto& dot:nodes(L"//*[local-name()='mo' or local-name()='mi'][.='\u2219']"))
+            setGlyph(dot.Get(),L"\u22C5");
+    }
     auto wrap=[&](ComPtr<IXMLDOMNode> base,const std::wstring& glyph){
         auto mover=element(L"mover"),symbol=element(L"mo");ComPtr<IXMLDOMElement> attributes;check(mover.As(&attributes),"MathML accent attributes");
         check(attributes->setAttribute(Value(L"accent").v.bstrVal,Value(L"true").v),"Set MathML accent");

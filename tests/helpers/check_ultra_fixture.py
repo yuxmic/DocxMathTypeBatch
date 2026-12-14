@@ -45,7 +45,8 @@ numbers = native_visible_numbers(after)
 assert numbers == [f'({i})' for i in range(1, sum(x['display'] for x in expected) + 1)], numbers
 assert after.xpath('//w:r[w:t="前文1 "]/w:rPr/w:b', namespaces=ns)
 text = ''.join(after.xpath('/w:document/w:body/w:p/w:r/w:t/text()', namespaces=ns))
-assert '混排  与  末尾  结束' in text and '行外之前 ' in text and ' 行外之后' in text
+assert '混排  与  末尾  结束' in text
+assert after.xpath('/w:document/w:body/w:p[w:r/w:t="行外之前 " and w:r/w:object and w:r/w:t=" 行外之后"]', namespaces=ns)
 cleaned = 0
 for index, (want, obj) in enumerate(zip(expected, objects), 1):
     if 'manual_number' in want:

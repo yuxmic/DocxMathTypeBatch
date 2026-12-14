@@ -154,7 +154,7 @@ inline std::vector<unsigned char> readNative(MathTypeApi& api, IDispatch* object
 // 厂商翻译器读取实际 MTEF；不读 TeX Input 缓存、不用剪贴板、不回写对象。
 // ABI/常量以本机 Declarations64.bas:114–119、Declarations.bas:583–605 为准。
 inline std::string exportNativeTex(MathTypeApi& api, const std::vector<unsigned char>& native,
-                                   const char* translator = "AMS LaTeX.tdl") {
+                                   const char* translator = "AMS LaTeX.tdl",bool* verifyExactMathml=nullptr) {
     using Reset = long (WINAPI*)();
     using Translator = long (WINAPI*)(short, const char*);
     using Transform = long (WINAPI*)(short, short, const unsigned char*, long,
@@ -180,8 +180,13 @@ inline std::string exportNativeTex(MathTypeApi& api, const std::vector<unsigned 
         if(rc==-9&&length>=static_cast<long>(buffer.size())&&length<1000000){
             buffer.resize(static_cast<size_t>(length)+1);rc=translate();
         }
-        if(rc)std::printf("TRANSLATION_FAILED RESULT=%ld TRANSLATOR_STATUS=%ld REQUIRED=%ld\n",rc,status(-2),status(-1));
-        require(rc==0,"Translate actual native equation");
+        // 含中文条件的公式可能同时返回 -14 和完整的 MathML。仅结构复核入口可接收，
+        // 必须逐个比对回译的内容与结构。用户请求的 TeX 导出仍严格要求译出成功。
+        if(rc==-14&&verifyExactMathml)*verifyExactMathml=true;
+        else if(rc){
+            std::printf("TRANSLATION_FAILED RESULT=%ld TRANSLATOR_STATUS=%ld REQUIRED=%ld\n",rc,status(-2),status(-1));
+            throw std::runtime_error("Translate actual native equation");
+        }
         const auto actual = status(-1);
         require(actual>0&&actual<=static_cast<long>(buffer.size()),"Native translator result length");
         require(std::find(buffer.begin(),buffer.end(),'\0')==buffer.begin()+actual-1,"Terminated TeX translation");

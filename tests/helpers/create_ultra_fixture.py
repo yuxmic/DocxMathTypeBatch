@@ -79,13 +79,13 @@ def create(base, output, count, edge_cases):
             paragraph.append(run(f' 后文{index}'))
         expected.append({'tex': tex, 'display': display, 'source': 'LaTeX' if kind in (0, 2) else 'OMML'})
     if edge_cases:
-        # 共段的两种来源、跨 run 定界符、正文中的行外式和共享 oMathPara。
+        # 共段的两种来源、跨 run 定界符、正文中的双美元符和共享 oMathPara。
         p = ET.SubElement(body, f'{{{W}}}p')
         p.extend([run('混排 $x_{21}'), run('+1$ 与 '), math(22)[0], run(r' 末尾 \(x_{23}+1\) 结束')])
         expected.extend({'tex': f'x_{i}+1', 'display': False, 'source': 'OMML' if i == 22 else 'LaTeX'} for i in (21, 22, 23))
         p = ET.SubElement(body, f'{{{W}}}p')
         p.append(run(r'行外之前 $$x_{25}+1$$ 行外之后', True))
-        expected.append({'tex': 'x_25+1', 'display': True, 'source': 'LaTeX'})
+        expected.append({'tex': 'x_25+1', 'display': False, 'source': 'LaTeX'})
         p = ET.SubElement(body, f'{{{W}}}p')
         group = ET.SubElement(p, f'{{{M}}}oMathPara')
         for index in (26, 28):
@@ -128,7 +128,7 @@ def create(base, output, count, edge_cases):
         expected.append({'tex': 'x_43+1', 'display': False, 'source': 'LaTeX', 'preserved_text': ' (m)'})
         p = ET.SubElement(body, f'{{{W}}}p')
         p.append(run(r'\[x_{44}+1\] (说明)'))
-        expected.append({'tex': 'x_44+1', 'display': True, 'source': 'LaTeX', 'preserved_text': ' (说明)'})
+        expected.append({'tex': 'x_44+1', 'display': False, 'source': 'LaTeX', 'preserved_text': ' (说明)'})
         p = ET.SubElement(body, f'{{{W}}}p')
         p.append(run('$x_{46}+1$ 与 $x_{47}+1$ (903)'))
         expected.extend({'tex': f'x_{i}+1', 'display': False, 'source': 'LaTeX', 'preserved_text': ' 与  (903)'} for i in (46, 47))

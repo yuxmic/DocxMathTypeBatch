@@ -342,6 +342,8 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
     const auto headers=options.headers?storedHeaders(path,scanOptions.progress):std::vector<HeaderSlot>();
     auto documents=get(word.application.Get(),L"Documents");
     if(!fast){if(scanOptions.progress)std::puts("UI_PHASE EXP_OPENING");word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{path.c_str(),false,false,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));word.verifyOwnership();}
+    // 与原稿定位及保存后的校验保持同一分页状态，防止相邻表格的序号漂移。
+    if(!fast&&options.tables)invoke(word.document.Get(),L"Repaginate",DISPATCH_METHOD);
     std::vector<Region> regions;try{regions=collectRegions(word.document.Get(),options,headers,scanOptions.progress);}
     catch(const std::exception& error){throw RegionError(L"*",L"实验区",L"ENUMERATING",error);}
     ComPtr<IXSLTemplate> stylesheet;std::string defaults;bool connected=false;std::vector<Binding> bindings;
@@ -592,6 +594,7 @@ static ExperimentalResult convertPass(WordSession& word,MathTypeApi& api,const s
         if(scanOptions.progress)std::puts("UI_PHASE EXP_REOPENING");
         if(formulaTabs)restoreSavedOmmlTabs(path);
         word.document=asObject(invoke(documents.Get(),L"Open",DISPATCH_METHOD,{path.c_str(),false,true,false,Value(),Value(),false,Value(),Value(),Value(),Value(),false}));
+        if(options.tables)invoke(word.document.Get(),L"Repaginate",DISPATCH_METHOD);
         std::vector<Region> reopened;try{reopened=collectRegions(word.document.Get(),options,headers,scanOptions.progress);}
         catch(const std::exception& error){throw failure(L"*",L"REOPENING",error);}
         if(reopened.size()!=expected.size()){

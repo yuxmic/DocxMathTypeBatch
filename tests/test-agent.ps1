@@ -4,9 +4,13 @@ param([switch]$SkipBuild)
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'helpers/common.ps1')
 . (Join-Path $PSScriptRoot 'helpers/gui-tools.ps1')
-if(-not $SkipBuild){& (Join-Path $ProjectRoot 'build.ps1') -Target Gui}
+. (Join-Path $ProjectRoot 'release/inputs.ps1')
+$versions = Get-ReleaseVersions
+if(-not $SkipBuild){
+    & (Join-Path $ProjectRoot 'build.ps1') -Target Release
+}
 $run=Join-Path $TestOutputRoot ('Agent-'+[Guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($run)
-$exe=Join-Path $ProjectRoot 'build/bin/DocxMathTypeBatch.exe'
+$exe=Join-Path $ProjectRoot 'build/bin/DocxMathTypeEngine.exe'
 $skill=Join-Path $run '独立 Skill'
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'skills/docx-latex-to-mathtype') -Destination $skill -Recurse
 . (Join-Path $skill 'scripts/common.ps1')
@@ -31,6 +35,19 @@ function Get-AgentRegistration {
     try{if($key){return [string]$key.GetValue('AgentExecutable','')}}finally{if($key){$key.Dispose()}}
     return ''
 }
+# 测试通过 Start-Process 启动不同版本的 PowerShell，按 Windows 规则传递测试路径。
+function ConvertTo-ConverterArgument([string]$Value) {
+    # 按 Windows 命令行规则处理引号和尾反斜杠，参数内容不会被当作 PowerShell 代码。
+    $quoted=[Text.StringBuilder]::new();[void]$quoted.Append([char]34);$slashes=0
+    foreach($character in $Value.ToCharArray()){
+        if($character -eq [char]92){$slashes++;continue}
+        $count=if($character -eq [char]34){2*$slashes+1}else{$slashes}
+        [void]$quoted.Append([char]92,[int]$count);[void]$quoted.Append($character);$slashes=0
+    }
+    [void]$quoted.Append([char]92,[int](2*$slashes));[void]$quoted.Append([char]34)
+    return $quoted.ToString()
+}
+
 function Start-AgentProcess([string]$Name,[string]$Program,[string[]]$Arguments){
     Start-Process -FilePath $Program -ArgumentList @($Arguments|ForEach-Object{ConvertTo-ConverterArgument $_}) -WorkingDirectory $run -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run ($Name+'.jsonl')) -RedirectStandardError (Join-Path $run ($Name+'.errors')) -PassThru
 }
@@ -74,7 +91,7 @@ try{
         try{Assert-Agent ($process.WaitForExit(5000) -and $process.ExitCode -eq $entry[2]) '轻量入口失败或弹窗阻塞'}finally{$process.Dispose()}
     }
     $description=Get-Content -LiteralPath (Join-Path $run 'describe.jsonl') -Raw|ConvertFrom-Json
-    Assert-Agent ($description.Version -eq '0.1.8' -and $description.CliContractVersion -eq 1 -and $description.BodyOmmlDefault -and $description.OptionalOmmlConversion) '程序版本或接口能力不符'
+    Assert-Agent ($description.Version -eq $versions.Version -and $description.CliContractVersion -eq $versions.CliContractVersion -and $description.BodyOmmlDefault -and $description.OptionalOmmlConversion) '程序版本或接口能力不符'
     $wordAfter=@(Get-Process WINWORD -ErrorAction SilentlyContinue|Select-Object -ExpandProperty Id)
     Assert-Agent (-not @($wordAfter|Where-Object{$_ -notin $wordBefore}).Count) '能力查询启动了 Word'
     $evidence.Cases+=@{Name='native-query-help-and-errors';Status='PASSED';WordNotStarted=$true}
@@ -96,10 +113,10 @@ public static class AgentArgumentCheck {
     foreach($shell in @($shell5,$shell7)){
         $tag=if($shell -eq $shell5){'ps51'}else{'ps7'}
         $result=Invoke-AgentScript ($tag+'-bundled') $shell 'connect.ps1' @()
-        Assert-Agent ($result.SkillVersion -eq '0.2.5' -and $result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeBatch.exe')) 'Skill 版本不符或未直接使用包内程序'
+        Assert-Agent ($result.SkillVersion -eq $versions.SkillVersion -and $result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeEngine.exe')) 'Skill 版本不符或未直接使用包内程序'
     }
     $portableFolder=Join-Path $run '独立程序 中文 & 空格';[void][IO.Directory]::CreateDirectory($portableFolder)
-    $portable=Join-Path $portableFolder '转换器 已重命名.exe';Copy-Item -LiteralPath $exe -Destination $portable
+    $portable=Join-Path $portableFolder '转换器 已重命名.exe';Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/bin/DocxMathTypeBatch.exe') -Destination $portable
     $registrationBeforeGui=Get-AgentRegistration
     Open-AgentGui $portable
     # 旧版 GUI 登记无关路径时，完整 Skill 仍只能使用自己的 EXE。
@@ -107,7 +124,7 @@ public static class AgentArgumentCheck {
     foreach($shell in @($shell5,$shell7)){
         $tag=if($shell -eq $shell5){'ps51'}else{'ps7'}
         $result=Invoke-AgentScript ($tag+'-ignores-registration') $shell 'connect.ps1' @()
-        Assert-Agent ($result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeBatch.exe')) '旧绑定影响了包内程序选择'
+        Assert-Agent ($result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeEngine.exe')) '旧绑定影响了包内程序选择'
     }
     # 外部路径注入只留在本轮测试助手，公开 connect/convert 始终使用包内程序。
     $internalQuery=Join-Path $run 'internal-query.ps1'
@@ -144,9 +161,9 @@ class QueryFixture { static void Main() {if(Environment.GetEnvironmentVariable("
     foreach($shell in @($shell5,$shell7)){
         $tag=if($shell -eq $shell5){'ps51'}else{'ps7'}
         $result=Invoke-AgentScript ($tag+'-moved-skill') $shell 'connect.ps1' @()
-        Assert-Agent ($result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeBatch.exe')) 'Skill 移动后未按相对路径调用'
+        Assert-Agent ($result.ExecutablePath -eq (Join-Path $skill 'bin/DocxMathTypeEngine.exe')) 'Skill 移动后未按相对路径调用'
     }
-    $bundled=Join-Path $skill 'bin/DocxMathTypeBatch.exe';$hiddenBundle=Join-Path $run 'temporarily-hidden.exe'
+    $bundled=Join-Path $skill 'bin/DocxMathTypeEngine.exe';$hiddenBundle=Join-Path $run 'temporarily-hidden.exe'
     Move-Item -LiteralPath $bundled -Destination $hiddenBundle
     try{
         $result=Invoke-AgentScript 'missing-bundle' $shell7 'connect.ps1' @() 1

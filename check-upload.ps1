@@ -1,6 +1,6 @@
 #requires -Version 7.0
 # 上传检查只读取明确的公开清单；私有样本和运行报告不作为检查或导出的候选文件。
-param([string]$ProjectDirectory=$PSScriptRoot,[switch]$Export,[string]$PrivacyDirectory=$ProjectDirectory)
+param([string]$ProjectDirectory=$PSScriptRoot,[switch]$Export,[string]$PrivacyDirectory=$ProjectDirectory,[switch]$PassThru)
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($ProjectDirectory)
 $manifest=Join-Path $root 'upload-files.txt'
@@ -14,7 +14,7 @@ $privateFolder=Join-Path $PrivacyDirectory '.local/samples'
 if(Test-Path -LiteralPath $privateFolder){$privateValues+=@(Get-ChildItem -LiteralPath $privateFolder -File|ForEach-Object {$_.Name})}
 $hashes=[ordered]@{}
 foreach($name in $names){
-    if($name -match '(^/|\\|(^|/)\.\.(/|$)|^\.|^(build|dist|临时文件夹)/|^tests/output/)' -and $name -notin (@('.gitignore','.gitattributes')+$githubNames)){throw '公开清单包含禁止路径。'}
+    if($name -match '(^/|\\|(^|/)\.\.(/|$)|^\.|^(build|dist|临时文件夹)/|^tests/output/)' -and $name -notin (@('.gitignore','.gitattributes','.clang-format')+$githubNames)){throw '公开清单包含禁止路径。'}
     $path=[IO.Path]::GetFullPath((Join-Path $root $name))
     if(-not $path.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw '公开文件路径越界。'}
     $entry=Get-Item -LiteralPath $path
@@ -27,7 +27,7 @@ foreach($name in $names){
     if($entry.PSIsContainer){throw ('清单项必须是文件：'+$name)}
     $bytes=[IO.File]::ReadAllBytes($path)
     $hashes[$name]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
-    if($name -notin $binaryNames -and $entry.Extension -notin @('.ps1','.cmd','.py','.cpp','.c','.h','.rc','.md','.txt','.json','.yaml') -and $name -notin @('.gitignore','.gitattributes','LICENSE')){throw ('禁止上传该类型：'+$name)}
+    if($name -notin $binaryNames -and $entry.Extension -notin @('.ps1','.cmd','.py','.cpp','.c','.h','.rc','.md','.txt','.json','.yaml') -and $name -notin @('.gitignore','.gitattributes','.clang-format','LICENSE')){throw ('禁止上传该类型：'+$name)}
     $text=[Text.Encoding]::UTF8.GetString($bytes)
     if($name -notin $binaryNames){
         # 公开文本统一 UTF-8；拒绝空字节，避免其他编码绕过路径检查。
@@ -59,6 +59,8 @@ if(Test-Path -LiteralPath (Join-Path $root '.git')){
     foreach($trackedName in $tracked){if($trackedName -cnotin $names -and (Test-Path -LiteralPath (Join-Path $root $trackedName))){$issues.Add('Git 已跟踪公开清单之外的文件')}}
 }
 if($issues.Count){throw ('上传检查未通过：'+[Environment]::NewLine+($issues -join [Environment]::NewLine))}
+# 打包时复用检查当时的文件摘要，避免再次读取全部公开文件。
+if($PassThru){return $hashes}
 Write-Output ('UPLOAD_CHECK_PASSED: '+$names.Count+' 个公开文件')
 if($Export){
     $dist=Join-Path $root 'dist';New-Item -ItemType Directory -Path $dist -Force|Out-Null

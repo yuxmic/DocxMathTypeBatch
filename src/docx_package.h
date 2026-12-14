@@ -1,6 +1,7 @@
 // DOCX 包、外链设置和原生资产检查，不扫描或修改 Word 范围。
 #pragma once
 #include "word_automation.h"
+#include "core/word_files.h"
 #include "worker_protocol.h"
 #include <msopc.h>
 #include <msxml6.h>
@@ -122,12 +123,7 @@ inline void requireDocxZip(const std::wstring& path) {
     require(zip && closed, "Unencrypted DOCX ZIP required");
 }
 
-inline bool legacyWordFile(const std::wstring& path){
-    return path.size()>4&&!_wcsicmp(path.c_str()+path.size()-4,L".doc");
-}
-inline bool supportedWordFile(const std::wstring& path){
-    return legacyWordFile(path)||(path.size()>5&&!_wcsicmp(path.c_str()+path.size()-5,L".docx"));
-}
+
 inline std::vector<std::vector<unsigned char>> bodyNativeAssets(IDispatch* document,bool strict=false);
 // 两端均为任务私有文件。Word 负责旧格式读写，转换和编号仍共用 DOCX 引擎。
 inline void saveWordFormat(const std::wstring& source,const std::wstring& target,bool toLegacy){

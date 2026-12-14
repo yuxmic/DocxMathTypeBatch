@@ -20,7 +20,7 @@ if($LASTEXITCODE -ne 0){throw '工作进程协议检查失败。'}
 if($LASTEXITCODE -ne 0){throw 'DOCX 公式识别、分章、编号或引用检查失败。'}
 if($Suite -eq 'Pure'){Write-Output 'TEST_SUITE_PASSED: Pure';return}
 $groups=[ordered]@{
-    Core=@('lightweight','advanced','native-display','native-numbering','experimental','experimental-fast','layout-warnings','agent')
+    Core=@('lightweight','advanced','native-display','native-numbering','experimental','experimental-fast','layout-warnings','agent','agent-numbering')
     Safety=@('cancel','faults','timeouts','installation','link-updates')
     UI=@('portable-startup','gui','diagnostics','batch','ui-style','ui-experience','foreground')
 }

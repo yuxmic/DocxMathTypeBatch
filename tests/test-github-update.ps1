@@ -6,7 +6,7 @@ $sandbox=Join-Path $TestOutputRoot ('github-update-'+[Guid]::NewGuid().ToString(
 $project=Join-Path $sandbox 'project'
 $remote=Join-Path $sandbox 'remote.git'
 $gitExecutable=(Get-Command git -CommandType Application|Select-Object -First 1).Source
-$updateTestState=@{PushCount=0;RejectPush=$false}
+$updateTestState=@{PushCount=0;FetchCount=0;RejectPush=$false}
 function Invoke-FixtureGit {
     & $gitExecutable @args
     if($LASTEXITCODE -ne 0){throw '本地 Git 测试准备或断言失败。'}
@@ -21,6 +21,7 @@ function Assert-Rejected([scriptblock]$Action){
 function git {
     $Arguments=@($args)
     if('get-url' -in $Arguments){$global:LASTEXITCODE=0;return 'https://github.com/yuxmic/DocxMathTypeBatch.git'}
+    if('fetch' -in $Arguments){++$updateTestState.FetchCount}
     if('push' -in $Arguments){
         ++$updateTestState.PushCount
         if($updateTestState.RejectPush){throw '模拟网络推送失败。'}
@@ -38,8 +39,19 @@ try{
     Invoke-FixtureGit -C $project config user.email ('private'+'@'+'example.invalid')
     $names=@('.gitignore','upload-files.txt','check-upload.ps1','update-github.ps1','public.txt')
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'check-upload.ps1'),(Join-Path $ProjectRoot 'update-github.ps1') -Destination $project
+    # 用轻量替身检查两种本机模式的源码来源，无需在 Git 测试中编译程序。
+    $names += @('release/inputs.ps1', 'release/prepare-assets.ps1')
+    New-Item -ItemType Directory -Path (Join-Path $project 'release') | Out-Null
+    'function Get-ReleaseVersions { [pscustomobject]@{ Version = "1.2.3" } }' |
+        Set-Content -LiteralPath (Join-Path $project 'release/inputs.ps1')
+    @'
+# 只返回脚本所见的快照和提交号。
+param($ProjectDirectory, $Provenance, [switch]$Preview)
+if ((Split-Path -Parent $PSScriptRoot) -eq $ProjectDirectory) { throw '未使用独立快照。' }
+[pscustomobject]@{ Preview = [bool]$Preview; Commit = $Provenance.SourceCommit; Tree = $Provenance.SourceTree }
+'@ | Set-Content -LiteralPath (Join-Path $project 'release/prepare-assets.ps1')
     $names|Set-Content -LiteralPath (Join-Path $project 'upload-files.txt') -Encoding utf8
-    @('*')+@($names|ForEach-Object {'!/'+$_})|Set-Content -LiteralPath (Join-Path $project '.gitignore') -Encoding utf8
+    @('*','!*/')+@($names|ForEach-Object {'!/'+$_})|Set-Content -LiteralPath (Join-Path $project '.gitignore') -Encoding utf8
     'baseline'|Set-Content -LiteralPath (Join-Path $project 'public.txt') -Encoding utf8
     Invoke-FixtureGit -C $project add -- @names
     Invoke-FixtureGit -C $project commit --quiet -m baseline
@@ -50,8 +62,15 @@ try{
     New-Item -ItemType Directory -Path (Join-Path $project '.local/samples') -Force|Out-Null
     'private fixture'|Set-Content -LiteralPath (Join-Path $project '.local/samples/internal-paper.docx')
     'private fixture'|Set-Content -LiteralPath (Join-Path $project 'private.txt')
+    $formal = & $entry -PrepareRelease | Select-Object -Last 1
+    Assert-Update (-not $formal.Preview -and $formal.Commit -eq $baseline) '正式附件未绑定已提交版本。'
     'public change'|Set-Content -LiteralPath (Join-Path $project 'public.txt') -Encoding utf8
+    $local = & $entry -Preview | Select-Object -Last 1
+    Assert-Update ($local.Preview -and -not $local.Commit -and $local.Tree -ne $formal.Tree) '预览未正确标记未提交改动。'
+    Assert-Rejected { & $entry -PrepareRelease }
+    Assert-Rejected { & $entry -Preview -CheckOnly }
     & $entry -CheckOnly|Out-Null
+    Assert-Update ($updateTestState.FetchCount -eq 0) '本机模式意外访问了远端。'
     Assert-Update ((Invoke-FixtureGit -C $project rev-parse HEAD) -eq $baseline) '预检改变了本地提交。'
     Assert-Update ((Invoke-FixtureGit -C $project write-tree) -eq (Invoke-FixtureGit -C $project rev-parse 'HEAD^{tree}')) '预检改变了暂存区。'
     Assert-Update ($updateTestState.PushCount -eq 0) '预检执行了推送。'

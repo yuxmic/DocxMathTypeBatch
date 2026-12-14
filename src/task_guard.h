@@ -35,6 +35,10 @@ struct TaskSharedState {
     TaskRecoveryRecord recovery;
     DWORD expectedPendingLength{}; unsigned char expectedPendingNative[TaskNativeCapacity]{};
     TaskTrackedFile tracked[TaskMaxFiles];
+#ifdef DOCX_MATH_AGENT
+    // 在进程退出前传递失败原因，不通过解析桌面日志推断结果。
+    char failure[2048]{};
+#endif
 };
 inline TaskSharedState* taskShared{};
 inline volatile LONG taskConsoleStop{};
@@ -82,7 +86,16 @@ inline std::string taskHex(const std::string& value) {
     for (const unsigned char character : value) { result += digits[character >> 4]; result += digits[character & 15]; }
     return result.empty() ? "-" : result;
 }
-inline void taskError(const char* value) { std::printf("UI_ERROR %s\n", taskHex(value).c_str()); }
+#ifdef DOCX_MATH_AGENT
+inline std::string agentFailure;
+#endif
+inline void taskError(const char* value) {
+#ifdef DOCX_MATH_AGENT
+    if(taskShared)strncpy_s(taskShared->failure,value,_TRUNCATE);
+    else agentFailure=value;
+#endif
+    std::printf("UI_ERROR %s\n", taskHex(value).c_str());
+}
 inline void taskOwnWord(DWORD pid, ULONGLONG started) {
     if (!taskShared) return;
     // 明确 CreateProcess 创建或经 HWND/启动前快照核实的 Word，以固定身份加入独立 Job。
@@ -493,6 +506,9 @@ inline int superviseTaskArguments(const std::vector<std::wstring>& arguments, bo
     }
     if (terminated) std::puts("TASK_FAILURE_CLEANUP_FINISHED");
     if(cancelled&&code==TaskCancelExit)std::puts("UI_CANCELLED");
+#ifdef DOCX_MATH_AGENT
+    if(code&&agentFailure.empty())agentFailure=state.failure;
+#endif
     return static_cast<int>(code);
 }
 inline int superviseTask(int argc, wchar_t** argv, bool mathTypeTask = true) {

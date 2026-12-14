@@ -1,6 +1,6 @@
 // 界面与验收共用的控件标识、队列记录和 Windows 辅助操作。
 #pragma once
-#include "worker_client.h"
+#include "core/document_session.h"
 #include "app_error.h"
 #include <algorithm>
 enum Control { Title=100, Forward, Reverse, FileHeading, FilePath, Choose, Existing,
@@ -10,26 +10,9 @@ enum Control { Title=100, Forward, Reverse, FileHeading, FilePath, Choose, Exist
     InlineDelimiterLabel, InlineDelimiterNote, DisplayDelimiterLabel, Bracket, Dollar, FollowSize, AddNumbers,
     QueueList, ClearQueue, AddFolder, OriginalDirectory, CustomDirectory, Advanced, Elapsed, NumberLabel, FastConversion, FastLabel, FastHelp,
     InstantHeading, RebuildNumbers, RebuildHeading, RebuildAdvanced, RebuildOnly, RebuildPreview, NumberModeLabel, NumberModeHelp,
-    KeepRightNumbersLabel, KeepRightNumbers, SmartNumbering };
+    KeepRightNumbersLabel, KeepRightNumbers, SmartNumbering, LinkTextReferences, PreserveNumbersNote };
 
-enum class DocumentState { Pending, Running, Complete, Partial, Failed, Cancelled };
 constexpr const wchar_t* DocumentStates[]={L"待处理",L"转换中",L"完成",L"部分完成",L"失败",L"已取消"};
-struct FileStamp { BY_HANDLE_FILE_INFORMATION value{};bool valid{}; };
-struct QueuedDocument {
-    std::wstring path, output, error;
-    ULONGLONG bytes{};
-    DocumentState state{DocumentState::Pending};
-    std::wstring context, stage;
-    std::string trace;
-    DWORD exitCode{STILL_ACTIVE};
-    ConversionMode mode{ConversionMode::Standard};
-    std::vector<WorkerProblem> problems;
-    WorkerProblem interrupted;
-    std::vector<WorkerWarning> warnings;
-    bool layoutChecked{};
-    FileStamp outputStamp;
-    std::wstring instantSummary,conversionSummary;
-};
 
 inline std::wstring conversionSummary(const WorkerState& run){
     std::wstring summary=L"成功 "+std::to_wstring(run.succeeded)+L" 式";
@@ -45,13 +28,6 @@ inline std::wstring windowText(HWND window) {
     const int length = GetWindowTextLengthW(window);
     std::wstring result(static_cast<size_t>(length) + 1, L'\0');
     GetWindowTextW(window, result.data(), length + 1); result.resize(static_cast<size_t>(length)); return result;
-}
-inline void saveNew(const std::wstring& path, const std::string& bytes) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(file != INVALID_HANDLE_VALUE, "Create new GUI task file"); DWORD written{};
-    const bool saved = bytes.size() <= MAXDWORD && WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
-    const bool flushed = FlushFileBuffers(file) != 0, closed = CloseHandle(file) != 0;
-    if (!saved || !flushed || !closed) { DeleteFileW(path.c_str()); throw std::runtime_error("Save complete GUI task file"); }
 }
 inline std::wstring documentDetails(const QueuedDocument& item,const std::wstring& environment) {
         std::wstring text=L"文档："+item.path+L"\r\n结果："+DocumentStates[static_cast<int>(item.state)]+(unverifiedMode(item.mode)?L"（"+std::wstring(conversionModeLabel(item.mode))+L"，未核验）":L"")+L"\r\n退出码："+(item.exitCode==STILL_ACTIVE?std::wstring(L"尚未结束"):std::to_wstring(item.exitCode))+L"\r\n最后阶段："+item.stage+L"\r\n";

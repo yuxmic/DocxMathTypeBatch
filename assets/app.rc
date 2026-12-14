@@ -1,7 +1,14 @@
 // 程序文件、窗口标题和任务栏共用同一组绿色图标。
 #include <winver.h>
 #include "../src/app_version.h"
+#ifdef DOCX_MATH_AGENT
+#define DMTB_BINARY "DocxMathTypeEngine"
+#define DMTB_FILENAME "DocxMathTypeEngine.exe"
+#else
 1 ICON "app_icon.ico"
+#define DMTB_BINARY "DocxMathTypeBatch"
+#define DMTB_FILENAME "DocxMathTypeBatch.exe"
+#endif
 
 // 文件资源用于连接前识别产品，旧程序无需被启动来探测新参数。
 1 VERSIONINFO
@@ -18,10 +25,10 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "yuxmic"
-            VALUE "FileDescription", "DocxMathTypeBatch"
+            VALUE "FileDescription", DMTB_BINARY
             VALUE "FileVersion", DMTB_VERSION
-            VALUE "InternalName", "DocxMathTypeBatch"
-            VALUE "OriginalFilename", "DocxMathTypeBatch.exe"
+            VALUE "InternalName", DMTB_BINARY
+            VALUE "OriginalFilename", DMTB_FILENAME
             VALUE "ProductName", "DocxMathTypeBatch"
             VALUE "ProductVersion", DMTB_VERSION
             VALUE "LegalCopyright", "MIT License - yuxmic"

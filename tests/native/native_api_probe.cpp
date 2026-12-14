@@ -689,6 +689,8 @@ int wmain(int argc, wchar_t** argv) {
             require(!lexicalReason(L"x{ % invalid").empty(),"All modes reject invalid input");
             require(!manualEquationNumber(L"(2)")&&!manualEquationNumber(L"（2）")&&
                     manualEquationNumber(L"\t(2)")&&manualEquationNumber(L"  （3-2）"),"Protect arguments and accept separated numbers");
+            require(shellPathAssignment(L"export PATH=$JAVA_HOME/bin:$PATH\r")&&
+                    !shellPathAssignment(L"y=$a/b$")&&!shellPathAssignment(L"公式 $x/y$ 与 $z$"),"Shell variables are not equation delimiters");
             require(currencyMatch(L" 10 - ",L" 20")==CurrencyMatch::Pair&&currencyMatch(L"10.50 to ",L"9")==CurrencyMatch::Pair&&
                     currencyMatch(L"10, then ",L"x$")==CurrencyMatch::BeforeFormula&&
                     currencyMatch(L"10, then ",{},false)==CurrencyMatch::BeforeFormula&&

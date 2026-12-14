@@ -83,13 +83,54 @@ inline FormulaStructure mathmlStructure(const std::wstring& xml,std::wstring_vie
             count(L"//*[local-name()='msup' or local-name()='msubsup' or local-name()='mover' or local-name()='munderover' or local-name()='mmultiscripts']")};
 }
 
+// 对含中文的回译异常逐节点比对。忽略厂商重新分组的行容器和空距，保留
+// 数字、符号、中文、分子分母、脚标、矩阵行列顺序和括号方向。
+inline std::wstring mathmlContentKey(IXMLDOMNode* node){
+    Value name;name.v.vt=VT_BSTR;name.v.bstrVal=nullptr;
+    check(node->get_baseName(&name.v.bstrVal),"Read MathML name");
+    const std::wstring tag=name.v.bstrVal?name.v.bstrVal:L"";
+    const bool grouping=tag==L"mrow"||tag==L"mstyle"||tag==L"mspace"||tag==L"maligngroup";
+    std::wstring key=grouping?L"":L"<"+tag+L">";
+    if(tag==L"mfenced"){
+        for(auto attr:{L"@open",L"@close"}){
+            ComPtr<IXMLDOMNode> value;check(node->selectSingleNode(Value(attr).v.bstrVal,&value),"Read fence");
+            if(!value){key+=attr[1]==L'o'?L"(":L")";continue;}
+            Value text;text.v.vt=VT_BSTR;text.v.bstrVal=nullptr;
+            check(value->get_text(&text.v.bstrVal),"Read fence text");
+            if(text.v.bstrVal)key+=text.v.bstrVal;
+        }
+    }
+    ComPtr<IXMLDOMNodeList> children;
+    check(node->selectNodes(Value(L"*").v.bstrVal,&children),"Read MathML children");
+    ComPtr<IXMLDOMNode> child;bool leaf=true;
+    while(children->nextNode(child.ReleaseAndGetAddressOf())==S_OK&&child){
+        leaf=false;key+=mathmlContentKey(child.Get());
+    }
+    if(leaf&&!grouping){
+        Value value;value.v.vt=VT_BSTR;
+        check(node->get_text(&value.v.bstrVal),"Read MathML symbol");
+        // Word 的 MathType 模板会把 mspace 回译为只含发丝空格的 mtext。
+        if(tag==L"mtext"&&value.v.bstrVal&&std::wstring_view(value.v.bstrVal).find_first_not_of(L"\u200a")==std::wstring_view::npos)return {};
+        if(value.v.bstrVal)key+=value.v.bstrVal;
+    }
+    if(!grouping)key+=L"</"+tag+L">";
+    return key;
+}
+
 inline void verifyImportedStructure(MathTypeApi& api,const std::vector<unsigned char>& native,
                                     const std::wstring& input,bool mathml){
     if(!mathml&&input.find_first_of(L"\\^_")==std::wstring::npos)return;
     const auto expected=mathml?mathmlStructure(input):texStructure(input);
     if(mathml&&expected.empty())return;
-    const auto xml=exportNativeTex(api,native,"MathML2 (namespace attr).tdl");
-    const auto actual=mathmlStructure(std::wstring(xml.begin(),xml.end()),mathml?std::wstring_view():std::wstring_view(input));
+    bool exact=false;
+    const bool chinese=mathml&&std::any_of(input.begin(),input.end(),[](wchar_t c){return c>=0x3400&&c<=0x9fff;});
+    const auto xml=exportNativeTex(api,native,"MathML2 (namespace attr).tdl",chinese?&exact:nullptr);
+    const std::wstring output(xml.begin(),xml.end());
+    const auto actual=mathmlStructure(output,mathml?std::wstring_view():std::wstring_view(input));
+    if(exact){
+        require(mathmlContentKey(xmlDocument(input).Get())==mathmlContentKey(xmlDocument(output).Get()),"IMPORTED_MATHML_CONTENT_CHANGED");
+        std::puts("MATHML_CONTENT_MATCHED_AFTER_TRANSLATOR_STATUS=-14");
+    }
     require(actual.contains(expected),"IMPORTED_STRUCTURE_MISSING");
 }
 
