@@ -77,6 +77,8 @@ Invoke-EquationRequest @{
 | `inline_spacing`、`display_spacing` | 正向行距，可用 `follow`、`single`、`onehalf`、`double`、`exact:20`、`atleast:18`、`multiple:1.2` |
 | `delimiter`、`keep_numbers` | 反向 `reverse` 使用 `bracket` 或 `dollar`，加 `keep_numbers=true` 保留右编号 |
 
+转换时，单独传入 `"numbering":{"enabled":false}` 与省略 `numbering` 等效。空的 `regions` 数组和 `follow` 行距也按默认值处理。只转换行内公式时不设置行外行距或右编号，只转换行外公式时不设置行内行距。手动指定非默认章号或节号时，格式中应包含对应的 `#C` 或 `#S` 标记。选项冲突时，先看 `INVALID_OPTIONS` 事件的 `Reason`。
+
 极速仅用 `scope=all`，不选额外区域、行距或跳过 OMML。正向极速必须传 `font_size`。手动编号限默认格式和起点。默认标准模式优先。
 
 ```powershell

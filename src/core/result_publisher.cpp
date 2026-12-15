@@ -9,6 +9,12 @@ std::wstring fileName(const std::wstring& path) {
     return path.substr(path.find_last_of(L"\\/") + 1);
 }
 
+std::wstring copyFileName(const std::wstring& input, const std::wstring& suffix) {
+    auto name = fileName(input);
+    name.insert(name.find_last_of(L'.'), suffix);
+    return name;
+}
+
 bool legalName(const std::wstring& name) {
     if (!supportedWordFile(name) || name.size() > 180 ||
         name.find_first_of(L"<>:\"/\\|?*\r\n\t") != std::wstring::npos)
@@ -54,7 +60,7 @@ void DocumentSession::publish(QueuedDocument& document, bool partialResult) {
                 name.substr(0, std::min<size_t>(dot, 160)) + L"_部分完成" + name.substr(dot), document.output);
             require(MoveFileExW(stagedOutput.c_str(), partial.c_str(), MOVEFILE_WRITE_THROUGH) != 0,
                     "无法另存部分完成的副本，上次结果已保留。");
-            document.context += L"上次副本已保留：" + document.output + L"\r\n";
+            document.context.previousCopy = document.output;
             document.output = partial;
         } else
             require(MoveFileExW(stagedOutput.c_str(), document.output.c_str(),

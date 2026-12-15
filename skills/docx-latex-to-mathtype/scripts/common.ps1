@@ -6,7 +6,7 @@ function Throw-ConverterError([string]$Code,[string]$Message) {
 }
 
 function Write-ConverterJson($Value) {
-    $Value['SkillVersion']='0.3.0'
+    $Value['SkillVersion']='0.3.1'
     $Value|ConvertTo-Json -Depth 8 -Compress|Write-Output
 }
 

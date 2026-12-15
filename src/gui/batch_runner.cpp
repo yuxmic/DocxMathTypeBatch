@@ -7,7 +7,7 @@ bool App::cleanupTask() {
         return session.cleanup();
     stageKey = "GUI_CLEANUP";
     stageStarted = GetTickCount64();
-    set(Status, L"正在清理界面任务文件…");
+    set(Status, ui::tr(L"正在清理界面任务文件…", L"Cleaning up task files…"));
     updateElapsed();
     countProgress(0, 4);
     UpdateWindow(window);
@@ -21,15 +21,15 @@ void App::startRebuild() {
     beginBatch(queueTargets());
 }
 
-void App::launchInstant() {
+void App::launchInstant(const TaskContext& context) {
     std::vector<std::wstring> arguments{L"--worker-convert",  input,        session.output,
                                         session.resultReport, L"paragraph", session.stopFile};
     arguments.push_back(L"--instant=" + std::wstring(instantName(instantAction)));
-    if (IsDlgButtonChecked(window, SmartNumbering) == BST_CHECKED)
+    if (context.smart)
         arguments.push_back(L"--recognize-headings");
-    if (linkReferences())
+    if (context.linkReferences)
         arguments.push_back(L"--link-text-references");
-    const auto& style = rebuildFormat.values;
+    const auto& style = context.numbering;
     if (style.custom)
         arguments.push_back(L"--number-custom");
     arguments.push_back(L"--number-format=" + style.format);
@@ -58,10 +58,13 @@ void App::updateElapsed() {
     wchar_t duration[96]{};
     if (batch.running() && !stageKey.empty()) {
         const auto stageMilliseconds = GetTickCount64() - stageStarted;
-        swprintf_s(duration, L"本步 %02llu:%02llu · 总计 %02llu:%02llu", stageMilliseconds / 60000,
-                   (stageMilliseconds / 1000) % 60, milliseconds / 60000, (milliseconds / 1000) % 60);
+        swprintf_s(duration,
+                   ui::tr(L"本步 %02llu:%02llu · 总计 %02llu:%02llu", L"Step %02llu:%02llu · Total %02llu:%02llu"),
+                   stageMilliseconds / 60000, (stageMilliseconds / 1000) % 60, milliseconds / 60000,
+                   (milliseconds / 1000) % 60);
     } else
-        swprintf_s(duration, L"已用时 %02llu:%02llu", milliseconds / 60000, (milliseconds / 1000) % 60);
+        swprintf_s(duration, ui::tr(L"已用时 %02llu:%02llu", L"Elapsed %02llu:%02llu"), milliseconds / 60000,
+                   (milliseconds / 1000) % 60);
     set(Elapsed, duration);
 }
 
@@ -73,7 +76,13 @@ void App::finishBatch() {
     animateProgress(false);
     run.summary = true;
     redrawCounts();
-    refresh();
+    refresh(true);
+    acceptance.finishedBatch(window, batchElapsed, batch.stopping(), documents, environmentProblem());
+    if (closePending)
+        DestroyWindow(window);
+}
+
+void App::showBatchResult() {
     const bool hasFailures = std::any_of(batch.order().begin(), batch.order().end(), [&](size_t index) {
         return documents[index].state == DocumentState::Failed;
     });
@@ -81,22 +90,22 @@ void App::finishBatch() {
         return documents[index].state == DocumentState::Partial;
     });
     if (batch.stopping())
-        set(Status, L"已停止");
+        set(Status, ui::tr(L"已停止", L"Stopped"));
     else if (hasFailures)
-        set(Status, L"批次完成 · 有处理失败，点击查看详情");
+        set(Status, ui::tr(L"批次完成 · 有处理失败，点击查看详情", L"Finished with errors · See log"));
     else if (partial)
-        set(Status, L"部分完成 " + std::to_wstring(partial) + L" 份 · 请查看详情");
+        set(Status, ui::tr(L"部分完成 ", L"Partial: ") + std::to_wstring(partial) +
+                        ui::tr(L" 份 · 请查看详情", L" · See log"));
     else if (instantAction != InstantAction::None) {
-        set(Status, batch.order().size() == 1 && !run.instantSummary.empty()
-                        ? run.instantSummary
-                        : std::wstring(instantLabel(instantAction)) + L" · 批次完成");
+        set(Status,
+            batch.order().size() == 1 && run.instantSummary.available
+                ? run.instantSummary.text()
+                : std::wstring(ui::tr(L"编号处理", L"Renumber")) + ui::tr(L" · 批次完成", L" · Batch complete"));
     } else
-        set(Status, unverifiedMode(conversionMode)
-                        ? L"批次完成 · " + std::wstring(conversionModeLabel(conversionMode)) + L"输出未经核验"
-                        : L"批次完成");
-    acceptance.finishedBatch(window, batchElapsed, batch.stopping(), documents, environmentProblem());
-    if (closePending)
-        DestroyWindow(window);
+        set(Status, unverifiedMode(run.mode)
+                        ? ui::tr(L"批次完成 · ", L"Complete · ") + std::wstring(ui::modeName(run.mode)) +
+                              ui::tr(L"输出未经核验", L" output unverified")
+                        : ui::tr(L"批次完成", L"Batch complete"));
 }
 
 void App::nextDocument() {
@@ -108,16 +117,13 @@ void App::nextDocument() {
     }
     stageKey = "GUI_PREPARING";
     stageStarted = GetTickCount64();
-    set(Status, L"正在准备文档任务…");
+    set(Status, ui::tr(L"正在准备文档任务…", L"Preparing document…"));
     updateElapsed();
     animateProgress(true);
     UpdateWindow(window);
     auto& document = documents.at(batch.current());
     input = document.output.empty() ? document.path : document.output;
     const bool immediate = instantAction != InstantAction::None;
-    const bool addNumbers = !reverseMode && !linkReferences() &&
-                            SendMessageW(control(ModeBox), CB_GETCURSEL, 0, 0) != 1 &&
-                            SendMessageW(control(AddNumbers), CB_GETCURSEL, 0, 0) == 1;
     document.mode = immediate ? ConversionMode::Standard : conversionMode;
     const bool ultra = document.mode == ConversionMode::Ultra;
     document.state = DocumentState::Running;
@@ -128,51 +134,51 @@ void App::nextDocument() {
     document.warnings.clear();
     document.layoutChecked = false;
     document.exitCode = STILL_ACTIVE;
-    run.lastStage = L"准备任务";
-    document.stage.clear();
-    document.instantSummary.clear();
-    document.conversionSummary.clear();
+    run.lastStage = {{L"准备任务", L"Preparing task"}};
+    document.stage = {};
+    document.instantSummary = {};
+    document.hasCounts = false;
+    document.counts = {};
     SYSTEMTIME started{};
     GetLocalTime(&started);
     wchar_t time[40]{};
     swprintf_s(time, L"%04d-%02d-%02d %02d:%02d:%02d", started.wYear, started.wMonth, started.wDay, started.wHour,
                started.wMinute, started.wSecond);
-    document.context = L"程序：" + executable + L"\r\n开始时间：" + time + L"\r\n";
+    auto& context = document.context;
+    context = {};
+    context.program = executable;
+    context.started = time;
+    context.renumber = immediate;
+    // 日志和工作进程共用本次操作实际生效的选项。
     if (immediate) {
-        document.context += L"操作：" + std::wstring(instantLabel(instantAction)) + L"\r\n编号格式：" +
-                            rebuildFormat.values.format + L"\r\n";
-        document.context +=
-            L"处理方式：" +
-            windowText(
-                control(IsDlgButtonChecked(window, SmartNumbering) == BST_CHECKED ? SmartNumbering : RebuildOnly)) +
-            L"\r\n";
-        if (linkReferences())
-            document.context += L"关联手打引用：开启\r\n";
+        context.smart = IsDlgButtonChecked(window, SmartNumbering) == BST_CHECKED;
+        context.linkReferences = linkReferences();
+        context.numbering = rebuildFormat.values;
+    } else if (reverseMode) {
+        context.reverse = true;
+        context.dollar = IsDlgButtonChecked(window, Dollar) == BST_CHECKED;
+        context.keepNumbers = switchOn(KeepRightNumbers);
     } else {
-        document.context +=
-            std::wstring(L"方向：") + (reverseMode ? L"MathType → LaTeX" : L"LaTeX → MathType") + L"\r\n";
-        document.context += L"模式：" + std::wstring(conversionModeLabel(conversionMode)) +
-                            (unverifiedMode(conversionMode) ? L"（跳过核验）\r\n" : L"\r\n");
-        const std::wstring numberMode = linkReferences() ? windowText(control(PreserveNumbersNote))
-                                        : addNumbers     ? windowText(control(AddNumbers))
-                                                         : L"不添加";
-        if (ultra && reverseMode)
-            document.context += L"范围：正文普通段落的 MathType 和已有 LaTeX 定界符\r\n";
-        else if (ultra)
-            document.context += L"范围：正文行内/行外 LaTeX 与 OMML；额外位置保持，高级设置不生效。\r\n字号：" +
-                                windowText(control(SizeBox)) + L" pt\r\n行外右编号：" + numberMode +
-                                (addNumbers ? L"（默认格式，从 1 开始）\r\n" : L"\r\n");
-        else if (!reverseMode)
-            document.context += L"公式模式：" + windowText(control(ModeBox)) + L"\r\n字号：" +
-                                windowText(control(FollowSize)) +
-                                (SendMessageW(control(FollowSize), CB_GETCURSEL, 0, 0) == 1
-                                     ? L" " + windowText(control(SizeBox)) + L" pt"
-                                     : L"") +
-                                L"\r\n右编号：" + numberMode + L"\r\n行内行距：" + spacingArgument(inlineSpacing) +
-                                L"；行外行距：" + spacingArgument(displaySpacing) + L"\r\n";
-        if (!reverseMode && !ultra)
-            document.context +=
-                L"Word 原生公式（OMML）：" + std::wstring(convertOmml ? L"转换" : L"保留") + L"\r\n";
+        context.scope = selectedScope();
+        context.linkReferences = selectedEquation(true, context.scope) && linkReferences();
+        context.addNumbers = canAddNumbers() && SendMessageW(control(AddNumbers), CB_GETCURSEL, 0, 0) == 1;
+        if (SendMessageW(control(FollowSize), CB_GETCURSEL, 0, 0) == 1)
+            context.pointSize = trim(windowText(control(SizeBox)));
+        context.convertOmml = ultra || convertOmml;
+        if (!ultra) {
+            if (context.addNumbers)
+                context.numbering = conversionFormat.values;
+            if (selectedEquation(false, context.scope))
+                context.inlineSpacing = inlineSpacing;
+            if (selectedEquation(true, context.scope))
+                context.displaySpacing = displaySpacing;
+        }
+    }
+    if (!immediate && !ultra) {
+        context.tables = experimental.tables;
+        context.textboxes = experimental.textboxes;
+        context.headers = experimental.headers;
+        context.notes = experimental.notes;
     }
     updateRow(batch.current());
     ListView_EnsureVisible(control(QueueList), static_cast<int>(batch.current()), FALSE);
@@ -183,10 +189,10 @@ void App::nextDocument() {
             require(cleanupTask(), "Previous GUI task files are removed");
         session.prepare(document, documents, directory, newCopySuffix());
         if (immediate) {
-            launchInstant();
+            launchInstant(context);
             return;
         }
-        const auto& numbering = conversionFormat.values;
+        const auto& numbering = context.numbering;
         std::wstring styleArgument;
         if (!reverseMode) {
             std::wstring why;
@@ -195,24 +201,9 @@ void App::nextDocument() {
             styleArgument = points == 0 ? L"paragraph" : L"size=" + std::to_wstring(points);
         } else {
             require(validDelimiter(), "One reverse display delimiter required");
-            styleArgument =
-                SendMessageW(control(Dollar), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"dollar" : L"bracket";
+            styleArgument = context.dollar ? L"dollar" : L"bracket";
         }
-        if (addNumbers && !ultra)
-            document.context += L"编号格式：" + numbering.format + L"；起始值：" +
-                                std::to_wstring(numbering.start) + L"；章：" + std::to_wstring(numbering.chapter) +
-                                L"；节：" + std::to_wstring(numbering.section) + L"\r\n";
-        if (reverseMode)
-            document.context +=
-                L"行外定界符：" +
-                std::wstring(SendMessageW(control(Dollar), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"$$...$$"
-                                                                                             : L"\\[...\\]") +
-                (switchOn(KeepRightNumbers) ? L"\r\n公式右编号：保留\r\n" : L"\r\n公式右编号：清除\r\n");
-        if (!ultra && experimental.enabled())
-            document.context += L"实验性功能：" + std::wstring(experimental.tables ? L"表格 " : L"") +
-                                (experimental.textboxes ? L"文本框 " : L"") +
-                                (experimental.headers ? L"页眉页脚 " : L"") +
-                                (experimental.notes ? L"脚注尾注" : L"") + L"（仅转换公式）\r\n";
+
         std::vector<std::wstring> arguments{reverseMode ? L"--worker-reverse" : L"--worker-convert",
                                             input,
                                             session.output,
@@ -220,23 +211,21 @@ void App::nextDocument() {
                                             styleArgument,
                                             session.stopFile,
                                             install};
-        if (reverseMode && switchOn(KeepRightNumbers))
+        if (context.keepNumbers)
             arguments.push_back(L"--keep-right-numbers");
-        if (linkReferences())
+        if (context.linkReferences)
             arguments.push_back(L"--preserve-manual-numbers");
+        if (context.addNumbers)
+            arguments.push_back(L"--numbers");
         if (ultra) {
             arguments.push_back(L"--ultra");
             arguments.push_back(L"--scope=all");
-            if (addNumbers)
-                arguments.push_back(L"--numbers");
         } else {
             if (!reverseMode) {
-                const auto mode = SendMessageW(control(ModeBox), CB_GETCURSEL, 0, 0);
-                arguments.push_back(mode == 1   ? L"--scope=inline"
-                                    : mode == 2 ? L"--scope=display"
-                                                : L"--scope=all");
-                if (addNumbers) {
-                    arguments.push_back(L"--numbers");
+                arguments.push_back(context.scope == EquationScope::Inline    ? L"--scope=inline"
+                                    : context.scope == EquationScope::Display ? L"--scope=display"
+                                                                              : L"--scope=all");
+                if (context.addNumbers) {
                     if (numbering.custom)
                         arguments.push_back(L"--number-custom");
                     arguments.push_back(L"--number-format=" + numbering.format);
@@ -244,20 +233,20 @@ void App::nextDocument() {
                     arguments.push_back(L"--number-chapter=" + std::to_wstring(numbering.chapter));
                     arguments.push_back(L"--number-section=" + std::to_wstring(numbering.section));
                 }
-                if (inlineSpacing.mode)
-                    arguments.push_back(L"--inline-spacing=" + spacingArgument(inlineSpacing));
-                if (displaySpacing.mode)
-                    arguments.push_back(L"--display-spacing=" + spacingArgument(displaySpacing));
+                if (context.inlineSpacing.mode)
+                    arguments.push_back(L"--inline-spacing=" + spacingArgument(context.inlineSpacing));
+                if (context.displaySpacing.mode)
+                    arguments.push_back(L"--display-spacing=" + spacingArgument(context.displaySpacing));
+                if (!context.convertOmml)
+                    arguments.push_back(L"--skip-omml");
             }
-            if (!reverseMode && !convertOmml)
-                arguments.push_back(L"--skip-omml");
-            if (experimental.tables)
+            if (context.tables)
                 arguments.push_back(L"--experimental-tables");
-            if (experimental.textboxes)
+            if (context.textboxes)
                 arguments.push_back(L"--experimental-textboxes");
-            if (experimental.headers)
+            if (context.headers)
                 arguments.push_back(L"--experimental-headers");
-            if (experimental.notes)
+            if (context.notes)
                 arguments.push_back(L"--experimental-notes");
             if (conversionMode == ConversionMode::Fast)
                 arguments.push_back(L"--experimental-fast");
@@ -273,7 +262,8 @@ void App::nextDocument() {
         updateRow(batch.current());
         document.problems = {{0, L"", L"", L"", fromUtf8(exception.what()), L"TASK_FAILED", L""}};
         if (!cleanupTask()) {
-            document.error += L"；临时文件未清理：" + session.task;
+            document.context.cleanupPath = session.task;
+            document.error += ui::tr(L"；临时文件未清理：", L". Temporary files remain: ") + session.task;
             batch.stop();
         }
         redrawCounts();
@@ -313,7 +303,7 @@ void App::stop() {
     stageStarted = GetTickCount64();
     updateElapsed();
     animateProgress(true);
-    set(Status, L"正在停止并清理当前文档…");
+    set(Status, ui::tr(L"正在停止并清理当前文档…", L"Stopping and cleaning up…"));
     EnableWindow(control(Stop), FALSE);
 }
 
@@ -333,6 +323,7 @@ void App::line(const std::string& value) {
         session.acknowledge();
         run.acceptingResult = true;
         show(Stop, false);
+        enable(Stop, false);
         break;
     case WorkerEvent::ScanCounts:
         acceptance.scanned(run, batch.position());
@@ -368,7 +359,7 @@ void App::line(const std::string& value) {
 void App::done(DWORD code) {
     stageKey = "GUI_RESULT";
     stageStarted = GetTickCount64();
-    set(Status, L"正在登记文档处理结果…");
+    set(Status, ui::tr(L"正在登记文档处理结果…", L"Recording results…"));
     updateElapsed();
     animateProgress(true);
     UpdateWindow(window);
@@ -387,13 +378,10 @@ void App::done(DWORD code) {
             run.problems.push_back({0, L"", L"", L"", run.error, L"TASK_FAILED", L""});
         }
     }
-    if (!run.workerFailed && !cancelled && !run.instantSummary.empty()) {
+    if (!run.workerFailed && !cancelled) {
         document.instantSummary = run.instantSummary;
-        document.context += run.instantSummary + L"\r\n";
-    }
-    if (!run.workerFailed && !cancelled && instantAction == InstantAction::None) {
-        document.conversionSummary = conversionSummary(run);
-        document.context += document.conversionSummary + L"\r\n";
+        document.hasCounts = instantAction == InstantAction::None;
+        document.counts = run;
     }
     document.state = cancelled                   ? DocumentState::Cancelled
                      : run.workerFailed          ? DocumentState::Failed
@@ -411,7 +399,8 @@ void App::done(DWORD code) {
     if (!clean) {
         if (document.state == DocumentState::Complete)
             document.state = DocumentState::Partial;
-        document.error += L"\r\n临时文件未清理：" + session.task;
+        document.context.cleanupPath = session.task;
+        document.error += ui::tr(L"\r\n临时文件未清理：", L"\r\nTemporary files remain: ") + session.task;
         document.problems.push_back({0, L"", L"", L"", L"任务临时文件未能清理。", L"TASK_FAILED", L""});
         run.workerFailed = true;
         batch.stop();

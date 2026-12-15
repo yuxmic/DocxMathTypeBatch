@@ -30,7 +30,7 @@ function Get-BuildInputHash([string]$Component, [string[]]$Sources) {
     $root = Split-Path -Parent $PSScriptRoot
     $public = Get-Content -LiteralPath (Join-Path $root 'upload-files.txt')
     $inputs = @('build.ps1', 'release/inputs.ps1', 'assets/app.rc') + $Sources
-    $inputs += if ($Component -eq 'Gui') { 'assets/app_icon.ico' } else { 'skills/docx-latex-to-mathtype/SKILL.md' }
+    $inputs += if ($Component -eq 'Gui') { 'assets/app_icon.ico', 'assets/author.png' } else { 'skills/docx-latex-to-mathtype/SKILL.md' }
     $inputs += @($public -clike 'src/*.h')
     $entries = foreach ($file in $inputs) {
         if ($file -cnotin $public) { throw "构建输入未列入公开清单 $file" }

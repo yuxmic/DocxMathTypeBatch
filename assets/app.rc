@@ -6,6 +6,8 @@
 #define DMTB_FILENAME "DocxMathTypeEngine.exe"
 #else
 1 ICON "app_icon.ico"
+// 项目作者的 GitHub 头像只编入桌面端，离线使用 64 像素缩略图。
+AUTHOR_AVATAR RCDATA "author.png"
 #define DMTB_BINARY "DocxMathTypeBatch"
 #define DMTB_FILENAME "DocxMathTypeBatch.exe"
 #endif

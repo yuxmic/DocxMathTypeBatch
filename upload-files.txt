@@ -12,6 +12,7 @@ README.md
 assets/app.rc
 assets/app_icon.ico
 assets/app_icon.png
+assets/author.png
 assets/build-icon.ps1
 assets/icon-source.json
 build.ps1
@@ -46,9 +47,14 @@ src/core/task_options.h
 src/core/task_publisher.cpp
 src/core/task_workspace.cpp
 src/core/task_workspace.h
+src/gui/about.cpp
 src/gui/advanced_settings.cpp
 src/gui/batch_runner.cpp
 src/gui/drawing.cpp
+src/gui/icons.cpp
+src/gui/language.cpp
+src/gui/language.h
+src/gui/log_view.cpp
 src/gui/main_window.cpp
 src/gui/main_window.h
 src/gui/queue_view.cpp
@@ -84,6 +90,7 @@ update-github.ps1
 生成发布预览.cmd
 release/inputs.ps1
 release/prepare-assets.ps1
+release/sync-codex-skill.ps1
 docs/MathType兼容LaTeX书写规范.md
 docs/使用说明.md
 docs/实测报告.md

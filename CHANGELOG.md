@@ -4,6 +4,16 @@
 
 本地开发构建的纯 LaTeX 和真实 OMML 千式样本三档计时见[最新三档实测](docs/实测报告.md#最新三档实测)。
 
+## v0.2.1
+
+**桌面版支持中英文切换，修复字号、行距和编号选项之间的冲突。** 配套 [Skill v0.3.1](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.1/docx-latex-to-mathtype-skill-v0.3.1.zip)。[发布说明与下载](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.1)
+
+- **中英文界面与日志**。首次启动默认使用简体中文。通过“选项 → 语言”切换到 English，程序会记住选择。已有任务的日志摘要、错误说明和处理建议随之切换，公式原文及后台原始记录保持原样。“选项 → 关于”可查看版本和 GitHub 项目主页。
+- **主窗口与高级设置**。缩小顶部留白，统一选项、下拉框和操作图标。两个“高级设置”入口分别管理转换和独立编号。
+- **字号与行距**。从“跟随原文”切到极速后，切换转换方向会保留已输入的极速字号。固定值和多倍行距分别记住磅值与倍数，首次选多倍时使用 1.5 倍。
+- **编号与引用**。选择“仅行内”或“关联手打引用”时暂停新增右编号，解除限制后恢复原选择。独立编号仍可使用。切换简单和自定义格式时保留草稿，未选用的章号、节号不再影响预览或保存。
+- **Skill v0.3.1**。显式关闭编号后可正常执行仅行内转换。范围与行距不符、手动章号或节号缺少对应格式标记时，转换前返回 `INVALID_OPTIONS` 并指出冲突。调用接口与报告格式仍为版本 1。
+
 ## v0.2.0
 
 **手打公式引用随编号更新，AI 可独立检查和修复公式编号。** 配套 [Skill v0.3.0](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/docx-latex-to-mathtype-skill-v0.3.0.zip)。[发布说明与下载](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.0)

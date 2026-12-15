@@ -18,15 +18,19 @@ void App::redrawCounts() {
         errors += item.state == DocumentState::Failed;
         cancelled += item.state == DocumentState::Cancelled;
     }
-    set(Existing, std::to_wstring(documents.size()) + L" 个文件");
-    set(StageHeading, L"待处理 " + std::to_wstring(pending) + L"   完成 " + std::to_wstring(done) +
-                          L"   部分完成 " + std::to_wstring(partial) + L"   失败 " + std::to_wstring(errors) +
-                          (cancelled ? L"   已取消 " + std::to_wstring(cancelled) : L""));
+    set(Existing, std::to_wstring(documents.size()) +
+                      (ui::english() ? (documents.size() == 1 ? L" file" : L" files") : L" 个文件"));
+    set(StageHeading, ui::tr(L"待处理 ", L"Pending ") + std::to_wstring(pending) +
+                          ui::tr(L"   完成 ", L"   Done ") + std::to_wstring(done) +
+                          ui::tr(L"   部分完成 ", L"   Partial ") + std::to_wstring(partial) +
+                          ui::tr(L"   失败 ", L"   Failed ") + std::to_wstring(errors) +
+                          (cancelled ? ui::tr(L"   已取消 ", L"   Cancelled ") + std::to_wstring(cancelled) : L""));
 }
 
 void App::updateRow(size_t index) {
     const auto& document = documents.at(index);
-    auto value = document.output.empty() ? fileName(document.path) : L"【副本】" + fileName(document.output);
+    auto value = document.output.empty() ? fileName(document.path)
+                                         : ui::tr(L"【副本】", L"[Copy] ") + fileName(document.output);
     ListView_SetItemText(control(QueueList), static_cast<int>(index), 0, value.data());
     const auto& stamp = document.outputStamp;
     const auto size = stamp.valid
@@ -36,16 +40,19 @@ void App::updateRow(size_t index) {
     swprintf_s(bytes, size >= 1024 * 1024 ? L"%.1f MB" : L"%.0f KB",
                size >= 1024 * 1024 ? size / 1048576.0 : std::max(1.0, size / 1024.0));
     ListView_SetItemText(control(QueueList), static_cast<int>(index), 1, bytes);
-    const std::wstring state = unverifiedMode(document.mode) && (document.state == DocumentState::Complete ||
-                                                                 document.state == DocumentState::Partial)
-                                   ? std::wstring(document.state == DocumentState::Complete ? L"完成·" : L"部分·") +
-                                         conversionModeLabel(document.mode)
-                               : document.state == DocumentState::Complete && !document.warnings.empty()
-                                   ? L"完成·提醒"
-                                   : DocumentStates[static_cast<int>(document.state)];
+    const std::wstring state =
+        unverifiedMode(document.mode) &&
+                (document.state == DocumentState::Complete || document.state == DocumentState::Partial)
+            ? std::wstring(document.state == DocumentState::Complete ? ui::tr(L"完成·", L"Done·")
+                                                                     : ui::tr(L"部分·", L"Part·")) +
+                  ui::modeName(document.mode)
+        : document.state == DocumentState::Complete && !document.warnings.empty()
+            ? ui::tr(L"完成·提醒", L"Review")
+            : documentStateName(document.state);
     ListView_SetItemText(control(QueueList), static_cast<int>(index), 2, const_cast<wchar_t*>(state.c_str()));
     ListView_SetItemText(control(QueueList), static_cast<int>(index), 3, const_cast<wchar_t*>(L"×"));
-    ListView_SetItemText(control(QueueList), static_cast<int>(index), 4, const_cast<wchar_t*>(L"查看"));
+    ListView_SetItemText(control(QueueList), static_cast<int>(index), 4,
+                         const_cast<wchar_t*>(ui::tr(L"查看", L"View")));
 }
 
 void App::addInputs(const std::vector<std::wstring>& paths) {
@@ -91,7 +98,8 @@ void App::addInputs(const std::vector<std::wstring>& paths) {
     redrawCounts();
     refresh();
     if (skipped)
-        set(Status, L"已跳过 " + std::to_wstring(skipped) + L" 个重复或不支持的文件");
+        set(Status, ui::tr(L"已跳过 ", L"Skipped ") + std::to_wstring(skipped) +
+                        ui::tr(L" 个重复或不支持的文件", L" duplicate or unsupported files"));
 }
 
 void App::chooseInput(const std::wstring& path) {
@@ -103,10 +111,10 @@ void App::chooseInput(const std::wstring& path) {
 void App::removeDocument(int index) {
     if (batch.running() || index < 0 || static_cast<size_t>(index) >= documents.size())
         return;
+    run.summary = false;
     documents.erase(documents.begin() + index);
     ListView_DeleteItem(control(QueueList), index);
     input = documents.empty() ? L"" : documents.front().path;
-    run.summary = false;
     redrawCounts();
     refresh();
 }
@@ -115,7 +123,8 @@ void App::selectFile() {
     std::vector<wchar_t> paths(65536);
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner = window;
-    dialog.lpstrFilter = L"Word 文档 (*.doc; *.docx)\0*.doc;*.docx\0\0";
+    dialog.lpstrFilter =
+        ui::tr(L"Word 文档 (*.doc; *.docx)\0*.doc;*.docx\0\0", L"Word documents (*.doc; *.docx)\0*.doc;*.docx\0\0");
     dialog.lpstrFile = paths.data();
     dialog.nMaxFile = static_cast<DWORD>(paths.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_ALLOWMULTISELECT;
@@ -139,7 +148,8 @@ void App::selectDirectory(bool addFolder) {
     DWORD options{};
     check(dialog->GetOptions(&options), "Folder dialog options");
     check(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM), "Folder selection mode");
-    dialog->SetTitle(addFolder ? L"选择文档所在文件夹" : L"选择输出文件夹");
+    dialog->SetTitle(addFolder ? ui::tr(L"选择文档所在文件夹", L"Choose a folder with documents")
+                               : ui::tr(L"选择输出文件夹", L"Choose an output folder"));
     const auto shown = dialog->Show(window);
     if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED))
         return;
@@ -183,7 +193,7 @@ void App::openDocument(int index) {
                 "Open verified result");
     else if (item.state == DocumentState::Failed || item.state == DocumentState::Cancelled)
         showDetails(index);
-    else if (!item.error.empty() || !item.context.empty())
+    else if (!item.error.empty() || !item.context.program.empty())
         showDetails(index);
 }
 
@@ -197,7 +207,7 @@ INT_PTR CALLBACK App::detailsProc(HWND dialog, UINT message, WPARAM wparam, LPAR
         data = reinterpret_cast<DetailsView*>(lparam);
         SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(data));
         auto app = data->app;
-        SetWindowTextW(dialog, L"转换详情");
+        SetWindowTextW(dialog, ui::tr(L"转换详情", L"Processing details"));
         RECT outer{0, 0, app->px(680), app->px(450)}, parent{};
         AdjustWindowRectExForDpi(&outer, WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, FALSE,
                                  WS_EX_DLGMODALFRAME, app->dpi);
@@ -215,8 +225,9 @@ INT_PTR CALLBACK App::detailsProc(HWND dialog, UINT message, WPARAM wparam, LPAR
         SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(app->body), TRUE);
         SendMessageW(edit, EM_SETLIMITTEXT, 8 * 1024 * 1024, 0);
         SetWindowTextW(edit, data->summary.c_str());
-        for (const auto& button :
-             {std::make_pair(303, L"原始日志"), std::make_pair(302, L"复制全部"), std::make_pair(IDOK, L"关闭")}) {
+        for (const auto& button : {std::make_pair(303, ui::tr(L"原始日志", L"Raw log")),
+                                   std::make_pair(302, ui::tr(L"复制全部", L"Copy all")),
+                                   std::make_pair(IDOK, ui::tr(L"关闭", L"Close"))}) {
             auto child = CreateWindowExW(
                 0, L"BUTTON", button.second, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                 app->px(button.first == 303   ? 16
@@ -252,7 +263,8 @@ INT_PTR CALLBACK App::detailsProc(HWND dialog, UINT message, WPARAM wparam, LPAR
         if (LOWORD(wparam) == 303 && HIWORD(wparam) == BN_CLICKED) {
             data->showRaw = !data->showRaw;
             SetDlgItemTextW(dialog, 301, (data->showRaw ? data->raw : data->summary).c_str());
-            SetDlgItemTextW(dialog, 303, data->showRaw ? L"返回摘要" : L"原始日志");
+            SetDlgItemTextW(dialog, 303,
+                            data->showRaw ? ui::tr(L"返回摘要", L"Summary") : ui::tr(L"原始日志", L"Raw log"));
             SendDlgItemMessageW(dialog, 301, EM_SETSEL, 0, 0);
             SendDlgItemMessageW(dialog, 301, EM_SCROLLCARET, 0, 0);
             return TRUE;
@@ -313,10 +325,11 @@ void App::queueMenu(LPARAM location) {
     ListView_SetItemState(control(QueueList), index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     const auto menu = CreatePopupMenu();
     require(menu != nullptr, "Create document context menu");
-    AppendMenuW(menu, MF_STRING, 1, L"转换详情");
+    AppendMenuW(menu, MF_STRING, 1, ui::tr(L"转换详情", L"Processing details"));
     auto& item = documents[static_cast<size_t>(index)];
     if (!batch.running() && !item.output.empty())
-        AppendMenuW(menu, MF_STRING, 2, L"从原件重新处理（保留已存副本）");
+        AppendMenuW(menu, MF_STRING, 2,
+                    ui::tr(L"从原件重新处理（保留已存副本）", L"Process original again (keep saved copy)"));
     const auto command =
         TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
     DestroyMenu(menu);
@@ -331,6 +344,7 @@ void App::queueMenu(LPARAM location) {
         run.summary = false;
         redrawCounts();
         refresh();
-        set(Status, L"已切回原件，点击操作按钮另存新副本");
+        set(Status, ui::tr(L"已切回原件，点击操作按钮另存新副本",
+                           L"Original selected. The next run will create a new copy."));
     }
 }

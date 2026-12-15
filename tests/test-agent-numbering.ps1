@@ -42,6 +42,14 @@ try{foreach($key in $files.Keys){
     $writer.Write($files[$key]);$writer.Dispose()
 }}finally{$zip.Dispose()}
 $hash=(Get-FileHash -LiteralPath $doc).Hash
+# 关闭编号后应继续检查实际行距冲突，在启动工作进程前给出具体字段。
+$conflict=@{action='convert';input=$doc;output=(Join-Path $dir '不应生成.docx');task_dir=(Join-Path $dir 'invalid-scope')
+            scope='inline';numbering=@{enabled=$false};display_spacing='exact:24'}
+$rejection=@($conflict | ConvertTo-Json -Depth 4 -Compress | & $exe --request - | ForEach-Object {$_ | ConvertFrom-Json})
+if($rejection.Count -ne 1 -or $rejection[0].Event -ne 'FINISHED' -or $rejection[0].ErrorCode -ne 'INVALID_OPTIONS' -or
+   $rejection[0].Reason -notmatch 'display_spacing' -or (Test-Path -LiteralPath $conflict.output)){
+    throw '已关闭的编号掩盖了行距冲突，或错误请求进入了转换流程。'
+}
 $job=@{action='convert';input=$doc;output=(Join-Path $dir '已编号.docx');numbering=@{mode='smart';link_text_references=$true};task_dir=(Join-Path $dir 'standard')}
 $converted=Invoke-NumberTest $job
 $details=Get-Content -LiteralPath $converted.ReportPath -Raw | ConvertFrom-Json

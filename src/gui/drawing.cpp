@@ -171,10 +171,9 @@ App::paintControl(HWND child, UINT message, WPARAM wparam, LPARAM lparam, UINT_P
     const bool toggle = id == KeepRightNumbers;
     const bool dropdown = id == ModeBox || id == FollowSize || id == AddNumbers ||
                           (GetParent(child) != app->window && (id == 201 || id == 202 || (id >= 224 && id <= 227)));
-    const bool framedChoice = id == Bracket || id == Dollar || id == RebuildOnly || id == SmartNumbering;
     const bool choice =
-        id == FastConversion || framedChoice || id == OriginalDirectory || id == CustomDirectory ||
-        id == LinkTextReferences || toggle ||
+        id == FastConversion || id == Bracket || id == Dollar || id == RebuildOnly || id == SmartNumbering ||
+        id == OriginalDirectory || id == CustomDirectory || id == LinkTextReferences || toggle ||
         (GetParent(child) != app->window && ((id >= 220 && id <= 223) || (id >= 241 && id <= 244) || id == 246));
     if (toggle) {
         if (message == TBM_SETPOS) {
@@ -373,7 +372,7 @@ App::paintControl(HWND child, UINT message, WPARAM wparam, LPARAM lparam, UINT_P
                 const auto color = !enabled                                        ? DisabledTextColor
                                    : mode == static_cast<int>(app->conversionMode) ? RGB(8, 116, 122)
                                                                                    : MutedTextColor;
-                app->drawText(dc, label, conversionModeLabel(static_cast<ConversionMode>(mode)), color,
+                app->drawText(dc, label, ui::modeName(static_cast<ConversionMode>(mode)), color,
                               app->bodyText.Get(), true);
             }
             if (GetFocus() == child && !(SendMessageW(child, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
@@ -386,44 +385,15 @@ App::paintControl(HWND child, UINT message, WPARAM wparam, LPARAM lparam, UINT_P
         } else if (choice) {
             const bool selected = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
             const bool checkbox = (GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX;
-            if (framedChoice)
-                app->rounded(dc, rect, selected && enabled ? RGB(239, 249, 249) : RGB(255, 255, 255),
-                             selected && enabled ? RGB(151, 196, 200) : RGB(207, 216, 224), 6);
-            const auto color = enabled ? RGB(13, 128, 131) : DisabledTextColor;
-            const int offset = framedChoice ? 10 : 2;
-            {
-                Gdiplus::Graphics graphics(dc);
-                graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                Gdiplus::Pen ring(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)),
-                                  static_cast<float>(app->px(1)));
-                const auto x = static_cast<float>(app->px(offset)),
-                           y = static_cast<float>(rect.bottom / 2 - app->px(6)),
-                           size = static_cast<float>(app->px(12));
-                if (checkbox) {
-                    graphics.DrawRectangle(&ring, x, y, size, size);
-                    if (selected) {
-                        graphics.DrawLine(&ring, x + app->px(2), y + app->px(6), x + app->px(5), y + app->px(9));
-                        graphics.DrawLine(&ring, x + app->px(5), y + app->px(9), x + app->px(10), y + app->px(3));
-                    }
-                } else {
-                    graphics.DrawEllipse(&ring, x, y, size, size);
-                    if (selected) {
-                        Gdiplus::SolidBrush dot(
-                            Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
-                        const auto inset = static_cast<float>(app->px(3));
-                        graphics.FillEllipse(&dot, x + inset, y + inset, size - 2 * inset, size - 2 * inset);
-                    }
-                }
-            }
+            app->drawChoice(dc, rect, enabled, selected, checkbox);
             RECT text = rect;
-            text.left += app->px(offset + 20);
+            text.left += app->px(22);
             app->drawText(dc, text, windowText(child), enabled ? RGB(48, 65, 79) : DisabledTextColor,
                           app->bodyText.Get());
-            if (GetFocus() == child) {
+            if (GetFocus() == child && !(SendMessageW(child, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
                 RECT focus = rect;
                 InflateRect(&focus, -app->px(3), -app->px(3));
-                if (!framedChoice)
-                    focus.left = app->px(19);
+                focus.left = app->px(19);
                 app->rounded(dc, focus, CLR_INVALID, RGB(13, 128, 131), 4);
             }
         } else {
@@ -463,7 +433,7 @@ App::paintControl(HWND child, UINT message, WPARAM wparam, LPARAM lparam, UINT_P
         return result;
     }
     if (message == WM_ENABLE || message == WM_SETFOCUS || message == WM_KILLFOCUS || message == CB_SETEDITSEL ||
-        (choice && message == BM_SETCHECK) ||
+        (choice && (message == BM_SETCHECK || message == WM_UPDATEUISTATE)) ||
         (id == Progress && (message == PBM_SETPOS || message == PBM_SETRANGE32)))
         InvalidateRect(child, nullptr, FALSE);
     if ((message == WM_SETFOCUS || message == WM_KILLFOCUS) && GetParent(child) == app->control(ModeBox))
@@ -516,31 +486,24 @@ LRESULT CALLBACK App::paintLabel(HWND child, UINT message, WPARAM wparam, LPARAM
         HBITMAP bitmap = CreateCompatibleBitmap(dc, std::max(rect.right, 1L), std::max(rect.bottom, 1L));
         auto oldBitmap = SelectObject(buffer, bitmap);
         const int id = GetDlgCtrlID(child);
-        const bool outer = id == Title || id == Status || id == Elapsed || id == Environment;
+        const bool outer = id == Status || id == Elapsed || id == Environment;
         FillRect(buffer, &rect, outer ? app->background : app->white);
-        const bool muted =
-            id == StyleNote || id == OutputNote || id == Existing || id == Elapsed || id == Environment ||
-            id == InlineDelimiterNote ||
-            (GetParent(child) != app->window && (id == 208 || id == 212 || id == 236 || id == 248 || id == 249));
-        auto format = id == Title ? app->titleText.Get()
-                      : (id == FileHeading || id == StyleHeading || id == OutputHeading || id == RebuildHeading ||
-                         id == 200 || id == 237 || id == 238 || id == 247)
-                          ? app->headingText.Get()
-                          : app->bodyText.Get();
-        const bool preview = GetParent(child) != app->window && id == 233;
-        if (preview) {
-            app->rounded(buffer, rect, RGB(239, 249, 249), RGB(151, 196, 200), 6);
-            rect.left += app->px(12);
-            rect.right -= app->px(12);
+        const bool muted = id == Existing || id == Elapsed || id == Environment || id == InlineDelimiterNote ||
+                           id == 236 || id == 248;
+        const bool heading = id == FileHeading || id == StyleHeading || id == OutputHeading ||
+                             id == RebuildHeading || id == 200 || id == 237 || id == 238 || id == 247;
+        const bool preview = id == RebuildPreview || id == NumberPreviewValue;
+        if (id == FilePath) {
+            app->drawIconCaption(buffer, rect, id, windowText(child), app->bodyText.Get(), RGB(107, 128, 146),
+                                 RGB(109, 132, 151), 17);
+        } else {
+            const auto ink = !IsWindowEnabled(child) ? DisabledTextColor
+                             : preview               ? RGB(9, 126, 132)
+                             : muted                 ? MutedTextColor
+                                                     : RGB(31, 43, 55);
+            app->drawText(buffer, rect, windowText(child), ink,
+                          heading ? app->headingText.Get() : app->bodyText.Get(), false, id == Detail);
         }
-        app->drawText(buffer, rect, windowText(child),
-                      !IsWindowEnabled(child) ? DisabledTextColor
-                      : preview               ? RGB(9, 126, 132)
-                      : muted                 ? MutedTextColor
-                                              : RGB(31, 43, 55),
-                      format, false, id == Detail || id == StyleNote);
-        if (preview)
-            GetClientRect(child, &rect);
         BitBlt(dc, 0, 0, rect.right, rect.bottom, buffer, 0, 0, SRCCOPY);
         SelectObject(buffer, oldBitmap);
         DeleteObject(bitmap);
@@ -616,6 +579,20 @@ void App::drawItem(const DRAWITEMSTRUCT& draw) const {
         drawText(draw.hDC, draw.rcItem, L"?", ink, helpText.Get(), true);
         return;
     }
+    // 文本按钮保留键盘焦点和悬停反馈，不另加一层按钮边框。
+    if (id == Advanced || id == RebuildAdvanced || id == ClearQueue) {
+        const bool focused = (draw.itemState & ODS_FOCUS) && !(draw.itemState & ODS_NOFOCUSRECT);
+        const bool active = hotControl == draw.hwndItem || focused;
+        const auto accent = id == ClearQueue ? RGB(183, 81, 71) : RGB(9, 126, 132);
+        const auto ink = !enabled ? DisabledTextColor : active ? accent : RGB(71, 91, 108);
+        FillRect(draw.hDC, &draw.rcItem, white);
+        drawIconCaption(draw.hDC, draw.rcItem, id, windowText(draw.hwndItem), bodyText.Get(), ink, ink,
+                        id == ClearQueue ? 16 : 20);
+        if (focused)
+            rounded(draw.hDC, draw.rcItem, CLR_INVALID, ink, 4);
+        return;
+    }
+    const bool confirm = id == IDOK && GetDlgItem(GetParent(draw.hwndItem), ResetDefaults);
     const bool mainAction = id == RebuildNumbers || id == Start;
     const bool mode = id == Forward || id == Reverse,
                selected = (id == Forward && !reverseMode) || (id == Reverse && reverseMode),
@@ -625,16 +602,25 @@ void App::drawItem(const DRAWITEMSTRUCT& draw) const {
     HDC dc = CreateCompatibleDC(draw.hDC);
     HBITMAP bitmap = CreateCompatibleBitmap(draw.hDC, r.right, r.bottom);
     auto old = SelectObject(dc, bitmap);
-    FillRect(dc, &r, (mode || mainAction || id == Stop) ? background : white);
+    if (mode) {
+        SetDCBrushColor(dc, RGB(237, 242, 245));
+        FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    } else
+        FillRect(dc, &r, (mainAction || id == Stop) ? background : white);
     COLORREF top, bottom, border, textColor;
     if (!enabled) {
         top = bottom = RGB(234, 239, 242);
         border = RGB(222, 229, 234);
         textColor = DisabledTextColor;
+    } else if (confirm) {
+        top = pressed ? RGB(198, 239, 223) : hot ? RGB(221, 250, 239) : RGB(235, 251, 245);
+        bottom = pressed ? RGB(198, 239, 223) : hot ? RGB(199, 243, 226) : RGB(214, 245, 234);
+        border = hot || pressed ? RGB(92, 195, 162) : RGB(144, 218, 194);
+        textColor = RGB(13, 124, 93);
     } else if (primary) {
-        top = pressed ? RGB(10, 113, 118) : hot ? RGB(24, 169, 174) : RGB(20, 157, 162);
-        bottom = pressed ? RGB(8, 102, 108) : hot ? RGB(10, 139, 145) : RGB(8, 126, 133);
-        border = pressed ? RGB(8, 102, 108) : RGB(14, 144, 149);
+        top = pressed ? RGB(13, 146, 151) : hot ? RGB(34, 191, 191) : RGB(28, 181, 181);
+        bottom = pressed ? RGB(7, 133, 143) : hot ? RGB(10, 165, 174) : RGB(8, 155, 165);
+        border = pressed ? RGB(7, 133, 143) : RGB(14, 163, 170);
         textColor = RGB(255, 255, 255);
     } else {
         top = pressed ? RGB(225, 239, 241) : hot ? RGB(244, 251, 251) : RGB(255, 255, 255);
@@ -653,17 +639,25 @@ void App::drawItem(const DRAWITEMSTRUCT& draw) const {
         if (enabled && !pressed) {
             RECT shadow = r;
             shadow.top += px(2);
-            rounded(dc, shadow, primary ? RGB(217, 234, 236) : RGB(230, 235, 239),
-                    primary ? RGB(217, 234, 236) : RGB(230, 235, 239), 7);
+            const COLORREF shade = confirm ? RGB(214, 238, 229) : primary ? RGB(204, 234, 236) : RGB(230, 235, 239);
+            rounded(dc, shadow, shade, shade, 7);
         }
         r.bottom -= px(2);
         rounded(dc, r, top, border, 7, bottom);
     }
-    drawText(dc, r, windowText(draw.hwndItem), textColor, primary ? headingText.Get() : bodyText.Get(), true);
-    if (draw.itemState & ODS_FOCUS) {
+    if (mainAction || confirm || id == Choose || id == AddFolder || id == ResetDefaults) {
+        const COLORREF glyph = !enabled     ? DisabledTextColor
+                               : confirm    ? RGB(11, 151, 112)
+                               : mainAction ? RGB(255, 255, 255)
+                                            : RGB(64, 86, 102);
+        drawIconCaption(dc, r, id, windowText(draw.hwndItem), primary ? headingText.Get() : bodyText.Get(),
+                        textColor, glyph, primary ? 17 : 16);
+    } else
+        drawText(dc, r, windowText(draw.hwndItem), textColor, primary ? headingText.Get() : bodyText.Get(), true);
+    if ((draw.itemState & ODS_FOCUS) && !(draw.itemState & ODS_NOFOCUSRECT)) {
         RECT focus = r;
         InflateRect(&focus, -px(3), -px(3));
-        rounded(dc, focus, CLR_INVALID, primary ? RGB(210, 246, 246) : RGB(13, 128, 131), 4);
+        rounded(dc, focus, CLR_INVALID, primary && !confirm ? RGB(210, 246, 246) : RGB(13, 128, 131), 4);
     }
     BitBlt(draw.hDC, 0, 0, draw.rcItem.right, draw.rcItem.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
@@ -687,9 +681,9 @@ void App::paint(HDC destination) {
         RECT rect{px(x), px(y), px(x + w), px(y + h)};
         rounded(dc, rect, RGB(255, 255, 255), RGB(221, 228, 233), 9);
     };
-    card(16, 76, middle - 24, height - 156);
-    card(middle + 8, 76, width - middle - 24, reverseMode ? 338 : height - 156);
-    RECT toggle{px(width - 318), px(13), px(width - 14), px(51)};
+    card(16, 12, middle - 24, height - 80);
+    card(middle + 8, 12, width - middle - 24, reverseMode ? 374 : height - 80);
+    RECT toggle{px(middle + 24), px(55), px(width - 32), px(93)};
     rounded(dc, toggle, RGB(237, 242, 245), RGB(222, 229, 235), 7);
     auto line = [&](int x, int y, int x2, int y2) {
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(224, 231, 236));
@@ -699,16 +693,15 @@ void App::paint(HDC destination) {
         SelectObject(dc, old);
         DeleteObject(pen);
     };
-    line(0, 62, width, 62);
-    line(middle + 24, 268, width - 32, 268);
+    line(middle + 24, 247, width - 32, 247);
     if (!reverseMode)
-        line(middle + 24, 405, width - 32, 405);
-    line(32, height - 126, middle - 24, height - 126);
-    line(0, height - 72, width, height - 72);
+        line(middle + 24, 386, width - 32, 386);
+    line(32, height - 114, middle - 24, height - 114);
+    line(0, height - 58, width, height - 58);
     HPEN dashed = CreatePen(PS_DASH, 1, RGB(141, 194, 201));
     auto oldPen = SelectObject(dc, dashed);
     auto oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, px(32), px(124), px(middle - 24), px(180), px(10), px(10));
+    RoundRect(dc, px(32), px(55), px(middle - 24), px(111), px(10), px(10));
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
     DeleteObject(dashed);

@@ -3,7 +3,7 @@ name: docx-latex-to-mathtype
 description: 在 Windows 本机处理 Word DOCX、DOC 中的公式。用于将 LaTeX、Word 原生公式（OMML）转为可编辑的 MathType，反向导出 LaTeX，按论文标题自动分章编号并更新交叉引用，单独检查或补齐、重排现有 MathType 编号，以及按章、原文或位置选择公式和批量处理。
 license: MIT
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
   cli_contract: "1"
 ---
 

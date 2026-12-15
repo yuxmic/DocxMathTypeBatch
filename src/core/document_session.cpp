@@ -91,10 +91,8 @@ void DocumentSession::prepare(QueuedDocument& document,
     stopFile = task + L"\\stop.flag";
     const auto& input = document.output.empty() ? document.path : document.output;
     if (document.output.empty()) {
-        const auto name = fileName(input);
-        const auto dot = name.find_last_of(L'.');
-        output = freshOutput(directory, name.substr(0, dot) + suffix + name.substr(dot), input);
-        document.context += L"输出候选：" + output + L"\r\n";
+        output = freshOutput(directory, copyFileName(input, suffix), input);
+        document.context.outputCandidate = output;
     } else {
         // 续处理全程只读锁住已交付的副本，直到下一份结果可提交。
         continuationLock = CreateFileW(input.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -114,7 +112,7 @@ void DocumentSession::prepare(QueuedDocument& document,
         stagedOutput =
             freshOutput(parentPath(input), fileName(task) + input.substr(input.find_last_of(L'.')), input);
         output = stagedOutput;
-        document.context += L"继续处理：" + input + L"\r\n";
+        document.context.continuedInput = input;
     }
 }
 void DocumentSession::acknowledge() {

@@ -42,10 +42,10 @@ try{
     # 无界面引擎直接使用文档包执行独立编号，无需桌面端的 Word 菜单操作。
     $wordTools=$core+@('src/numbering/instant_task.cpp')
     # 界面、批次和文件管理仅用于桌面程序。消息解析供原生进度测试复用。
-    $worker=@('src/worker_client.cpp','src/gui/worker_state.cpp','src/gui/worker_progress.cpp','src/gui/worker_messages.cpp')
+    $worker=@('src/worker_client.cpp','src/gui/worker_state.cpp','src/gui/worker_progress.cpp','src/gui/worker_messages.cpp','src/gui/log_view.cpp')
     $desktop=@(
-        'src/gui.cpp','src/gui/main_window.cpp','src/gui/settings.cpp','src/gui/advanced_settings.cpp'
-        'src/gui/drawing.cpp','src/gui/queue_view.cpp','src/gui/batch_runner.cpp'
+        'src/gui.cpp','src/gui/about.cpp','src/gui/language.cpp','src/gui/main_window.cpp','src/gui/settings.cpp','src/gui/advanced_settings.cpp'
+        'src/gui/drawing.cpp','src/gui/icons.cpp','src/gui/queue_view.cpp','src/gui/batch_runner.cpp'
         'src/core/batch_controller.cpp','src/core/document_session.cpp','src/core/result_publisher.cpp'
     )
     $programs=@(
@@ -80,8 +80,9 @@ try{
         if($program.Target -eq 'Gui'){
             & (Join-Path $sdk ('bin/'+$sdkVersion+'/x64/rc.exe')) /nologo /c65001 /i (Join-Path $projectRoot 'assets') /fo $resource (Join-Path $projectRoot 'assets/app.rc')
             if($LASTEXITCODE -ne 0){throw '图标资源编译失败。'}
-            $extra=@('/DDOCX_MATH_GUI');$sources+=$resource
-            $links=@('/SUBSYSTEM:WINDOWS','/MANIFEST:EMBED','comctl32.lib','comdlg32.lib','shell32.lib','gdi32.lib','gdiplus.lib','d2d1.lib','dwrite.lib','advapi32.lib','uxtheme.lib','uuid.lib')
+            # 与命令行引擎共用按体积优化的链接方式，合并重复代码并剔除未使用的函数和常量。
+            $extra=@('/DDOCX_MATH_GUI','/Gy','/Gw','/GL');$sources+=$resource
+            $links=@('/SUBSYSTEM:WINDOWS','/LTCG','/OPT:REF,ICF','/MANIFEST:EMBED','comctl32.lib','comdlg32.lib','shell32.lib','shlwapi.lib','gdi32.lib','gdiplus.lib','d2d1.lib','dwrite.lib','advapi32.lib','uxtheme.lib','uuid.lib')
         }
         & $compiler /nologo /MP4 /EHsc /std:c++17 /utf-8 /MT /W4 /WX /O1 /DUNICODE /D_UNICODE /I (Join-Path $projectRoot 'src') /I (Join-Path $projectRoot 'tests/native') @extra ('/Fe'+$exe) ('/Fo'+$objects+'\') @sources /link ole32.lib oleaut32.lib user32.lib advapi32.lib xmllite.lib crypt32.lib @links
         if($LASTEXITCODE -ne 0){throw ('编译失败：'+$program.Name)}

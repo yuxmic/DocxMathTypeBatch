@@ -1,17 +1,17 @@
 # DocxMathTypeBatch · Word 公式批量转换与编号
 
-[![下载 v0.2.0](https://img.shields.io/badge/release-v0.2.0-087f8c)](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.0)
+[![下载 v0.2.1](https://img.shields.io/badge/release-v0.2.1-087f8c)](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.1)
 ![Windows 10 和 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)
-[![AI Agent Skill v0.3.0](https://img.shields.io/badge/Agent%20Skill-v0.3.0-555)](#让-ai-处理公式和编号)
+[![AI Agent Skill v0.3.1](https://img.shields.io/badge/Agent%20Skill-v0.3.1-555)](#让-ai-处理公式和编号)
 [![MIT License](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 
 **把整篇 Word 论文里的 LaTeX 和 Word 原生公式，一次转成可双击编辑的 MathType 公式。**
 
 **改稿后，公式编号和正文引用一起更新。** 程序能按标题分章、补齐漏号，还能把手打的“见式(2.12)”关联到对应公式。需要 LaTeX 源码时，也能把 MathType 批量导回原文位置。
 
-**v0.2.0 新增** [关联手打引用](#改稿后怎么让公式编号和引用一起变)和[独立 AI 引擎](#让-ai-处理公式和编号)。可以让 AI 先列出漏号、错号，确认后只修编号，也可以一次完成公式转换、按章编号和引用更新。[查看本次更新](CHANGELOG.md#v020)
+**v0.2.1** 支持简体中文和 English。通过 **选项 → 语言** 切换界面与日志摘要，队列和设置保持不变。另修复了切换方向时字号丢失、行距单位混用和编号选项冲突。[查看本次更新](CHANGELOG.md#v021)
 
-**[下载 Windows 中文版 ZIP](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/DocxMathTypeBatch-v0.2.0-win-x64.zip)** · [只下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/DocxMathTypeBatch.exe) · [下载 Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/docx-latex-to-mathtype-skill-v0.3.0.zip) · [完整使用说明](docs/使用说明.md)
+**[下载 Windows x64 ZIP（中英双语）](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.1/DocxMathTypeBatch-v0.2.1-win-x64.zip)** · [只下载 EXE](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.1/DocxMathTypeBatch.exe) · [下载 Agent Skill](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.1/docx-latex-to-mathtype-skill-v0.3.1.zip) · [完整使用说明](docs/使用说明.md)
 
 [转换前后对照](#在-word-里怎么写公式) · [按章编号示例](#改稿后怎么让公式编号和引用一起变) · [千条公式实测](#一千条公式需要多久) · [让 AI 处理公式](#让-ai-处理公式和编号)
 
@@ -35,7 +35,7 @@
 
 **先转换再编号** 时，请先在 Word 里关闭结果文件。列表中标有“【副本】”的条目会继续处理该副本，完整成功后更新同一文件。部分完成时另存为带 `_部分完成` 的新文件，保留上次结果。右键点条目可以从原件重新处理。
 
-批量操作时，**开始转换** 和 **编号处理** 都优先处理选中的文档。没有选中项时先处理待处理文档，全部处理过后再操作整列。点击前可核对按钮上的文件数。
+批量操作时，**开始转换** 和 **编号处理** 都优先处理选中的文档。没有选中项时先处理待处理文档，全部处理过后再操作整列。按钮上的数字是本次处理的文件数。将鼠标移到左上方的文件总数，可查看其中有多少原件、多少副本。
 
 <details>
 <summary>展开查看主界面示例，找到“开始转换”和“编号处理”两个按钮</summary>
@@ -82,7 +82,7 @@
 
 **关联手打引用** 默认关闭。勾选后，程序在转换时保留公式旁的旧号，编号时将正文中能唯一对应到旧号的“式(2.12)”等文字改成 Word 交叉引用。旧号重复或找不到时，保留原文并在日志中提示。图号、表号和单独的括号数字保持原样。
 
-- **按章或按节**。点 **编号处理设置 → 高级设置**。默认 `(#C1-#E1)` 按章连续计数，改成 `[#C1.#S1-#E1]` 可按节显示为 `[2.1-1]`。章号、节号、式号还可使用字母或罗马数字。
+- **按章或按节**。点 **编号处理** 标题右侧的 **高级设置**。默认 `(#C1-#E1)` 按章连续计数。选择 **自定义格式**，填入 `[#C1.#S1-#E1]`，可按节显示为 `[2.1-1]`。章号、节号、式号还可使用字母或罗马数字。
 - **沿用已有章节设置**。文档已经用 MathType 划好了章节，选 **仅重建编号**，沿用现有章节标记并补齐缺号。
 - **整理旧稿**。正文独立公式末尾用空格或 Tab 隔开的 `(27)`、`（3-2）` 等手打尾号可识别并清理。默认转换即使不加新编号，也可能清掉这些尾号。正文引用了旧号时，请在转换前勾选 **关联手打引用**。
 
@@ -130,7 +130,7 @@
 
 ## 让 AI 处理公式和编号
 
-[下载完整 Skill v0.3.0](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.0/docx-latex-to-mathtype-skill-v0.3.0.zip)，解压后将整个 `docx-latex-to-mathtype` 文件夹放进本机 Agent 的 Skill 目录，重新加载。升级时请替换整个文件夹。包内自带独立引擎，无需另装桌面版转换器。[安装和调用说明](docs/使用说明.md#使用-agent-自动调用)
+[下载完整 Skill v0.3.1](https://github.com/yuxmic/DocxMathTypeBatch/releases/download/v0.2.1/docx-latex-to-mathtype-skill-v0.3.1.zip)，解压后将整个 `docx-latex-to-mathtype` 文件夹放进本机 Agent 的 Skill 目录，重新加载。升级时请替换整个文件夹。包内自带独立引擎，无需另装桌面版转换器。[安装和调用说明](docs/使用说明.md#使用-agent-自动调用)
 
 把文件交给能在 Windows 本机执行程序的 AI 助手，直接说明想要的结果。可以参考下面的说法。
 
@@ -145,7 +145,7 @@
 
 ## 使用条件与边界
 
-- Windows 10 需 1703 或更高版本。标准转换需安装并正确注册 64 位桌面版 Word 和完整 MathType。程序尚未签名，请从[本项目发布页](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.0)获取。
+- Windows 10 需 1703 或更高版本。标准转换需安装并正确注册 64 位桌面版 Word 和完整 MathType。程序尚未签名，请从[本项目发布页](https://github.com/yuxmic/DocxMathTypeBatch/releases/tag/v0.2.1)获取。
 - 旧版 `.doc` 会借助 Word 临时转换并写回同格式副本。含宏、打开密码、限制编辑或未处理修订的文档，请先在副本中处理相应限制。[支持范围和常见问题](docs/使用说明.md)
 - 支持常见 LaTeX 数学语法。图片中的公式无法直接转换。含不支持的字符、自定义宏或复杂结构的公式可能保留原式。转换后请重点检查复杂公式、编号和分页，尤其是快速和极速结果。
 

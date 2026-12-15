@@ -38,11 +38,18 @@ public static class BatchUi {
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     public static string Text(IntPtr window){var text=new StringBuilder(4096);ReadText(window,0xD,(IntPtr)text.Capacity,text);return text.ToString();}
-    public static IntPtr Dialog(uint pid){IntPtr found=IntPtr.Zero;EnumWindows((w,p)=>{uint owner;GetWindowThreadProcessId(w,out owner);var cls=new StringBuilder(64);GetClassName(w,cls,64);if(owner==pid&&cls.ToString()=="#32770"&&Text(w)=="高级设置"){found=w;return false;}return true;},IntPtr.Zero);return found;}
+    public static IntPtr Dialog(uint pid){IntPtr found=IntPtr.Zero;EnumWindows((w,p)=>{uint owner;GetWindowThreadProcessId(w,out owner);var cls=new StringBuilder(64);GetClassName(w,cls,64);if(owner==pid&&cls.ToString()=="#32770"&&Text(w)=="转换高级设置"){found=w;return false;}return true;},IntPtr.Zero);return found;}
     public static void Drop(IntPtr window,string[] paths){var text=Encoding.Unicode.GetBytes(string.Join("\0",paths)+"\0\0");var memory=GlobalAlloc(0x42,(UIntPtr)(20+text.Length));if(memory==IntPtr.Zero)throw new Exception("拖入内存分配失败");var pointer=GlobalLock(memory);Marshal.Copy(new int[]{20,0,0,0,1},0,pointer,5);Marshal.Copy(text,0,IntPtr.Add(pointer,20),text.Length);GlobalUnlock(memory);if(!PostMessage(window,0x233,memory,IntPtr.Zero)){GlobalFree(memory);throw new Exception("多文件拖入失败");}}
     public static void KillOwnedWord(uint pid,long expected,long earliest){var handle=OpenProcess(0x101001,false,pid);if(handle==IntPtr.Zero)throw new Exception("打开任务 Word 失败");try{long created,exited,kernel,user;uint count=32768;var image=new StringBuilder((int)count);if(!GetProcessTimes(handle,out created,out exited,out kernel,out user)||created!=expected||created<earliest||!QueryFullProcessImageName(handle,0,image,ref count)||!image.ToString().EndsWith("\\WINWORD.EXE",StringComparison.OrdinalIgnoreCase))throw new Exception("拒绝操作身份不符的 Word");if(!TerminateProcess(handle,1)||WaitForSingleObject(handle,5000)!=0)throw new Exception("注入任务 Word 故障失败");}finally{CloseHandle(handle);}}
 }
 '@
+
+# 用实际的下拉选择通知触发编辑框、单位及编号选项的联动。
+function Set-BatchTestChoice([IntPtr]$Parent,[int]$Id,[int]$Choice){
+    $combo=[BatchUi]::GetDlgItem($Parent,$Id)
+    [void][BatchUi]::SendMessage($combo,0x14E,$Choice,0)
+    [void][BatchUi]::SendMessage($Parent,0x111,($Id -bor (1 -shl 16)),$combo)
+}
 
 function Wait-BatchWindow($Process){
     $deadline=[DateTime]::UtcNow.AddSeconds(15)
@@ -69,12 +76,25 @@ try{
         $ommlControl=[BatchUi]::GetDlgItem($dialog,246)
         if($ommlControl -eq [IntPtr]::Zero -or -not [BatchUi]::IsWindowEnabled($ommlControl) -or [BatchUi]::SendMessage($ommlControl,0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){throw '原生公式转换开关默认未开启。'}
         [BatchUi]::SendMessage($ommlControl,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-        foreach($id in @(201,202)){
-            [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,$id),0x14E,[IntPtr]4,[IntPtr]::Zero)|Out-Null
-            [BatchUi]::SendMessage($dialog,0x111,[IntPtr]($id -bor (1 -shl 16)),[BatchUi]::GetDlgItem($dialog,$id))|Out-Null
-        }
+        foreach($id in @(201,202)){Set-BatchTestChoice $dialog $id 4}
         [BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,203),'18')|Out-Null
         [BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,204),'24')|Out-Null
+        Set-BatchTestChoice $dialog 201 6
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,203)) -ne '1.5'){throw '磅值被直接当成倍数。'}
+        Set-BatchTestChoice $dialog 201 4
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,203)) -ne '18'){throw '切换单位丢失了固定行距。'}
+        # 未使用的章号不能阻止预览，简单格式也不能覆盖自定义草稿。
+        [void][BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,222),0xF5,0,0)
+        [void][BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,230),'')
+        [void][BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,222),0xF5,0,0)
+        if([BatchUi]::IsWindowEnabled([BatchUi]::GetDlgItem($dialog,230)) -or
+           [BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '(1)'){throw '停用章号后预览仍受章号输入影响。'}
+        [void][BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,221),0xF5,0,0)
+        [void][BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,229),'[#S1-#E1]')
+        foreach($id in 220,221){[void][BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,$id),0xF5,0,0)}
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '[1-1]' -or
+           ![BatchUi]::IsWindowEnabled([BatchUi]::GetDlgItem($dialog,231))){throw '切换格式后自定义节号未恢复。'}
+        [void][BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,220),0xF5,0,0)
         foreach($id in @(222,223)){[BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,$id),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null}
         foreach($entry in @(@(224,4),@(225,1),@(226,2),@(227,1))){[BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,$entry[0]),0x14E,[IntPtr]$entry[1],[IntPtr]::Zero)|Out-Null}
         foreach($entry in @(@(230,'4'),@(231,'2'),@(232,'27'),@(228,'-'))){[BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,$entry[0]),$entry[1])|Out-Null}
@@ -93,13 +113,13 @@ try{
         $deadline=[DateTime]::UtcNow.AddSeconds(10)
         do{$dialog=[BatchUi]::Dialog($process.Id);if([DateTime]::UtcNow -gt $deadline){throw '高级设置未重新打开。'};Start-Sleep -Milliseconds 25}while($dialog -eq [IntPtr]::Zero)
         if([BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,246),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '关闭原生公式转换后没有保存。'}
-        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,203)) -notmatch '^18' -or [BatchUi]::Text([BatchUi]::GetDlgItem($dialog,204)) -notmatch '^24' -or [BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '预览：[IV-b-AA]'){throw '高级设置或编号预览没有保存。'}
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,203)) -notmatch '^18' -or [BatchUi]::Text([BatchUi]::GetDlgItem($dialog,204)) -notmatch '^24' -or [BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '[IV-b-AA]'){throw '高级设置或编号预览没有保存。'}
         [BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,203),'99')|Out-Null
         [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,221),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
         [BatchUi]::SetWindowText([BatchUi]::GetDlgItem($dialog,229),'(#C1.#E1)')|Out-Null
-        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '预览：(4.27)'){throw '自定义编号预览未生效。'}
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '(4.27)'){throw '自定义编号预览未生效。'}
         [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,235),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '预览：(1)' -or [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,201),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0 -or [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,246),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){throw '恢复默认未生效。'}
+        if([BatchUi]::Text([BatchUi]::GetDlgItem($dialog,233)) -ne '(1)' -or [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,201),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0 -or [BatchUi]::SendMessage([BatchUi]::GetDlgItem($dialog,246),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){throw '恢复默认未生效。'}
         [BatchUi]::PostMessage($dialog,0x111,[IntPtr]2,[IntPtr]::Zero)|Out-Null
         Start-Sleep -Milliseconds 100
         # 取消恢复默认不提交 OMML 开关；反向禁用该控件且不能改写正向选择。
@@ -136,7 +156,11 @@ try{
         $evidence.QueueEditingVerified=$true
         # 从实际主界面开始转换，独立核对传参及 Word 中真正写入的段落行距和编号。
         [BatchUi]::Drop([BatchUi]::GetDlgItem($window,138),@($previewInput));Start-Sleep -Milliseconds 100
-        [BatchUi]::SendMessage([BatchUi]::GetDlgItem($window,137),0x14E,[IntPtr]1,[IntPtr]::Zero)|Out-Null
+        Set-BatchTestChoice $window 137 1
+        Set-BatchTestChoice $window 111 1
+        if([BatchUi]::IsWindowEnabled([BatchUi]::GetDlgItem($window,137)) -or
+           ![BatchUi]::IsWindowEnabled([BatchUi]::GetDlgItem($window,150))){throw '仅行内时应停用新增右编号，保留独立编号。'}
+        Set-BatchTestChoice $window 111 0
         [BatchUi]::SendMessage([BatchUi]::GetDlgItem($window,125),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
         $deadline=[DateTime]::UtcNow.AddSeconds(120)
         while([BatchUi]::Text([BatchUi]::GetDlgItem($window,123)) -ne '批次完成'){if($process.HasExited -or [DateTime]::UtcNow -gt $deadline){throw '高级设置界面转换失败。'};Start-Sleep -Milliseconds 100}

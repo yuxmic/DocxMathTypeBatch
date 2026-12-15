@@ -8,7 +8,7 @@
 #include <thread>
 #include <iosfwd>
 #include <vector>
-#include "conversion_mode.h"
+#include "gui/language.h"
 
 constexpr UINT WorkerLine = WM_APP + 1, WorkerDone = WM_APP + 2, WorkerLog = WM_APP + 5;
 constexpr size_t MaximumLogBytes = 256 * 1024;
@@ -21,6 +21,7 @@ std::wstring problemAdvice(const std::wstring& reason);
 struct WorkerProblem {
     size_t id{};
     std::wstring region, location, source, reason, state, stage;
+    long paragraph{}, wordStart{}, wordEnd{};
 };
 // 版式提醒只供人工检查，不参与转换问题或成功、失败计数。
 struct WorkerWarning {
@@ -50,14 +51,40 @@ struct WorkerUpdate {
     size_t current{}, total{};
     bool marquee{}, scanning{}, saved{}, reopening{};
 };
-struct WorkerState {
+// 已结束的任务保留原始阶段、计数和问题记录，查看时按当前语言生成文字。
+struct WorkerStage {
+    ui::Text label{};
+    std::wstring code, counts;
+    std::wstring description() const {
+        if (label.zh)
+            return label.get() + counts;
+        if (code.empty())
+            return {};
+        return ui::tr(L"正在执行后台步骤（", L"Running task (") + code + ui::tr(L"）…", L")…");
+    }
+    std::wstring text() const { return code.empty() ? description() : code + L" · " + description(); }
+};
+
+struct NumberingLog {
+    bool available{};
+    int usedPackage{};
+    size_t changed{}, skipped{}, references{}, breaks{}, formatted{}, removed{}, unresolved{}, bookmarks{},
+        defaults{}, linked{}, unlinked{};
+    std::wstring text() const;
+};
+struct ConversionCounts {
+    size_t succeeded{}, failed{}, unattempted{}, rejected{};
+    size_t numbersAdded{}, numbersUpdated{}, numbersRemoved{}, referencesUpdated{}, referencesFrozen{};
+};
+struct WorkerState : ConversionCounts {
     bool busy{}, workerFailed{}, summary{}, scanned{}, cancelling{}, acceptingResult{}, layoutChecked{};
     ConversionMode mode{ConversionMode::Standard};
     long existing{};
-    size_t targets{}, inlines{}, completed{}, succeeded{}, failed{}, unattempted{}, rejected{};
-    size_t numbersAdded{}, numbersUpdated{}, numbersRemoved{}, referencesUpdated{}, referencesFrozen{};
+    size_t targets{}, inlines{}, completed{};
     std::string progressStage;
-    std::wstring error, outcome, lastStage, currentFormula, instantSummary;
+    std::wstring error, outcome, currentFormula;
+    WorkerStage lastStage;
+    NumberingLog instantSummary;
     std::vector<std::wstring> failures;
     std::vector<WorkerProblem> problems;
     std::vector<WorkerWarning> warnings;
@@ -70,7 +97,7 @@ private:
     bool processingFormulas{}, experimentalStarted{}, experimentalConverting{}, experimentalLayoutChecked{};
     size_t formulaProgress{}, formulaTotal{};
     static std::wstring formulaLabel(size_t current, size_t total) {
-        return L"正在转换公式…  ·  已完成 " + std::to_wstring(current) +
+        return ui::tr(L"正在转换公式…  ·  已完成 ", L"Converting equations…  ·  Done ") + std::to_wstring(current) +
                (total ? L" / " + std::to_wstring(total) : L"");
     }
     size_t experimentalSucceeded{}, experimentalFailed{}, experimentalFailures{}, experimentalProblems{},

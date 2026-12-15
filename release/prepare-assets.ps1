@@ -101,3 +101,8 @@ $sums | Set-Content -LiteralPath (Join-Path $assets 'SHA256SUMS.txt') -Encoding 
 $status = if ($Preview) { 'RELEASE_PREVIEW_CREATED' } else { 'RELEASE_ASSETS_READY' }
 Write-Output ("{0}: {1}" -f $status, $destination)
 Write-Output '已在本机生成五个附件，未联网、未创建标签、未发布。'
+
+# 只有正式附件已完整交付到 dist 后才同步。同步失败时保留附件，允许单独重试。
+if (-not $Preview) {
+    & (Join-Path $PSScriptRoot 'sync-codex-skill.ps1') -ProjectDirectory $ProjectDirectory
+}

@@ -204,6 +204,33 @@ int main() {
                 summary.find(document.path)==std::wstring::npos,
                 "Human summary presents unknown pages, source and advice without raw reason codes or Word coordinates");
 
+        // 同一历史任务切换语言后应重新生成摘要，用户输入和技术记录保持原样。
+        auto history = document;
+        history.path = L"正文表格.docx";
+        history.problems[0].source = L"$正文$";
+        history.context.program = L"converter.exe";
+        history.trace = "UI_PHASE SCANNING";
+        WorkerState numbering;
+        numbering.read("UI_INSTANT_SUMMARY 4 1 2 1 1 2 0 0 0 0 1 0");
+        history.instantSummary = numbering.instantSummary;
+        history.stage = state.lastStage;
+        history.warnings.push_back({2, L"FORMULA_TOO_WIDE", L"正文", L"原文第 3 页 · 正文", L"$x$",
+            L"公式宽度为 201.0 磅，超过当前段落可用宽度 180.0 磅，可能超出版心。"});
+        ui::language = ui::Language::English;
+        const auto englishSummary = documentSummary(history, L"");
+        const auto englishDetails = documentDetails(history, L"");
+        require(englishSummary.find(L"Source page 2 · Body") != std::wstring::npos &&
+                englishSummary.find(L"Unmatched braces") != std::wstring::npos &&
+                englishSummary.find(L"Source excerpt: $正文$") != std::wstring::npos &&
+                englishSummary.find(L"201.0 pt") != std::wstring::npos &&
+                englishDetails.find(L"Document: 正文表格.docx") != std::wstring::npos &&
+                englishDetails.find(L"typed references linked: 1") != std::wstring::npos &&
+                englishDetails.find(L"Worker log\r\nUI_PHASE SCANNING") != std::wstring::npos,
+                "English history preserves user input and worker records");
+        ui::language = ui::Language::Chinese;
+        require(documentSummary(history, L"").find(L"原文第 2 页 · 正文") != std::wstring::npos,
+                "Switching language never changes saved locations");
+
         state.reset(ConversionMode::Fast);
         state.read("UI_ITEM_BEGIN 1 1 0 3 "+wireHex("$x$")+" "+pageTwo);
         state.read("UI_ITEM_RESULT 1 FAILED_UNVERIFIED "+wireHex("Write TeX into new object"));

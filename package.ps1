@@ -52,7 +52,8 @@ function Get-CheckedBinary([string]$Component, [string]$FileName) {
             throw '简要使用说明的版本与程序不符。'
         }
         $files += $guide
-        $allowed += @('comctl32.dll','comdlg32.dll','shell32.dll','gdiplus.dll','d2d1.dll','dwrite.dll','uxtheme.dll')
+        # “关于”窗口通过 SHCreateMemStream 读取内置头像，只有桌面版需要 SHLWAPI。
+        $allowed += @('comctl32.dll','comdlg32.dll','shell32.dll','shlwapi.dll','gdiplus.dll','d2d1.dll','dwrite.dll','uxtheme.dll')
     } else {
         $allowed += @('combase.dll','api-ms-win-core-winrt-l1-1-0.dll','api-ms-win-core-winrt-error-l1-1-1.dll','api-ms-win-core-winrt-string-l1-1-0.dll')
     }

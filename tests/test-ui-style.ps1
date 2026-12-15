@@ -152,7 +152,8 @@ function Assert-NumberModes {
     $smart=[StyleCheck]::GetDlgItem($styleWindow,159)
     if([StyleCheck]::Text($basic) -ne '仅重建编号' -or [StyleCheck]::Text($smart) -ne '智能分章并编号' -or
         [StyleCheck]::SendMessage($basic,0xf0,0,0).ToInt32() -ne 0 -or [StyleCheck]::SendMessage($smart,0xf0,0,0).ToInt32() -ne 1 -or
-        [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,154)) -ne '编号预览　(1-1)'){throw '编号处理选项或默认预览不符。'}
+        [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,162)) -ne '编号预览' -or
+        [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,154)) -ne '(1-1)'){throw '编号处理选项或默认预览不符。'}
     # 点击每种方式后，另一个单选项自动取消。
     foreach($target in $basic,$smart){
         $rect=[StyleCheck+Rect]::new()
@@ -227,9 +228,10 @@ try {
         foreach($direction in 102,101,102){
             [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,$direction),0xF5,0,0)|Out-Null
             $reverse=$direction -eq 102
-            foreach($id in 149..158){
+            # 编号预览的标题和值分列显示，随正向设置一起隐藏。
+            foreach($id in 150..159 + @(160,162)){
                 $visible=([StyleCheck]::GetWindowLongPtr([StyleCheck]::GetDlgItem($styleWindow,$id),-16).ToInt64() -band 0x10000000) -ne 0
-                if($visible -ne ($reverse -eq ($id -ge 157))){throw "控件 $id 的转换方向错误。"}
+                if($visible -ne ($reverse -eq ($id -in 157,158))){throw "控件 $id 的转换方向错误。"}
             }
             if($reverse -and -not $toggled){
                 if([StyleCheck]::Text($keep) -ne '保留右编号：关闭'){throw '保留右编号应默认关闭。'}
@@ -241,7 +243,7 @@ try {
         Save-StyleFrame '反向导出编号选项'|Out-Null
         [StyleCheck]::PostMessage($styleWindow,0x111,143,0)|Out-Null
         $deadline=[DateTime]::UtcNow.AddSeconds(10)
-        do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '反向高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
+        do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '反向高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
         if([StyleCheck]::GetDlgItem($advanced,237) -ne [IntPtr]::Zero -or [StyleCheck]::GetDlgItem($advanced,229) -ne [IntPtr]::Zero -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($advanced,241))){throw '反向高级设置应仅显示可选的导出位置。'}
         [StyleCheck]::PostMessage($advanced,0x10,0,0)|Out-Null
         [StyleCheck]::SendMessage($styleWindow,0,0,0)|Out-Null
@@ -325,7 +327,7 @@ try {
     [StyleCheck]::SendMessage($styleFast,0x101,[IntPtr]0x27,[IntPtr]::Zero)|Out-Null
     if([StyleCheck]::Text($styleFast) -ne '转换模式：极速'){throw '极速模式名称显示错误。'}
     if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2 -or [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,143)) -or [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,111))){throw '右方向键或极速范围约束未生效。'}
-    if([StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '极速转换 · 指定字号' -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,113)) -ne '12' -or [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,111),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '极速模式全部正文范围或默认字号不清楚。'}
+    if([StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,136)) -ne '指定字号' -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,113)) -ne '12' -or [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,111),0x147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '极速模式全部正文范围或默认字号不清楚。'}
     Start-Sleep -Milliseconds 200
     Save-StyleFrame '00e-极速模式'|Out-Null
     [StyleCheck]::SendMessage($styleFast,0x100,[IntPtr]0x25,[IntPtr]::Zero)|Out-Null
@@ -359,7 +361,7 @@ try {
             Start-Sleep -Milliseconds 200
             Save-StyleFrame '00k-150缩放极速模式'|Out-Null
             [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($styleWindow,102),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-            if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2 -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,115)) -notmatch '极速导出' -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,158))){throw '切换到反向时应保留极速档，且保留右编号开关可用。'}
+            if([StyleCheck]::SendMessage($styleFast,0x400,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2 -or [StyleCheck]::Text($styleFast) -ne '转换模式：极速' -or [StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,109)) -ne '导出格式' -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($styleWindow,158))){throw '切换到反向时应保留极速档，且保留右编号开关可用。'}
         }
         if(Test-Path -LiteralPath (Join-Path $styleFolder 'gui-worker.log')){throw '预览意外启动转换。'}
         $styleEvidence.Checks=@{ThreeModes=$true;DefaultStandard=$true;UltraScopeVisible=$true;UltraFixedSize=$true;UltraAdvancedDisabled=$true;ArrowKeys=$true;FocusFramesDiffer=$true;MinimumLayout=$true;NoOfficeTask=$true}
@@ -402,11 +404,13 @@ try {
     [StyleCheck]::SendMessage($styleWindow,0,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
     [StyleCheck]::PostMessage($styleWindow,0x111,[IntPtr]143,[IntPtr]::Zero)|Out-Null
     $deadline=[DateTime]::UtcNow.AddSeconds(10)
-    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
+    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
     [StyleCheck]::SendMessage($advanced,0,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
     foreach($id in @(201,202,226,227)){Assert-ComboSelection ([StyleCheck]::GetDlgItem($advanced,$id)) 1}
     if([StyleCheck]::Text([StyleCheck]::GetDlgItem($advanced,238)) -ne '实验性功能'){throw '实验项未合并进高级设置右侧。'}
-    foreach($id in @(239,247,248,249,250)){if([StyleCheck]::GetDlgItem($advanced,$id) -ne [IntPtr]::Zero){throw '实验区仍有副标题、说明文字或快速转换控件。'}}
+    if([StyleCheck]::Text([StyleCheck]::GetDlgItem($advanced,247)) -ne '转换内容' -or
+       [StyleCheck]::Text([StyleCheck]::GetDlgItem($advanced,248)) -ne '取消勾选后，仅转换 LaTeX。'){throw '转换内容说明缺失。'}
+    foreach($id in @(208,212,239,249,250)){if([StyleCheck]::GetDlgItem($advanced,$id) -ne [IntPtr]::Zero){throw '实验区仍有副标题、说明文字或快速转换控件。'}}
     if([StyleCheck]::GetDlgItem($advanced,246) -eq [IntPtr]::Zero -or [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($advanced,246),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){throw 'Word 原生公式（OMML）未默认勾选。'}
     if([StyleCheck]::GetDlgItem($advanced,240) -ne [IntPtr]::Zero){throw '旧版 OMML 控件仍存在。'}
     foreach($id in 241..244){if([StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($advanced,$id),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '实验项默认开启。'}}
@@ -425,7 +429,7 @@ try {
     # 取消不提交实验设置，确定后再次打开可见；恢复默认关闭全部实验项。
     [StyleCheck]::PostMessage($styleWindow,0x111,[IntPtr]143,[IntPtr]::Zero)|Out-Null
     $deadline=[DateTime]::UtcNow.AddSeconds(10)
-    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '高级设置未重新打开。'}}while($advanced -eq [IntPtr]::Zero)
+    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '高级设置未重新打开。'}}while($advanced -eq [IntPtr]::Zero)
     if([StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($advanced,241),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0){throw '取消仍然提交了实验项。'}
     [StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($advanced,241),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
     [StyleCheck]::PostMessage($advanced,0x111,[IntPtr]1,[IntPtr]::Zero)|Out-Null
@@ -443,8 +447,7 @@ try {
     # 点击画出的下拉箭头，并确认真实列表状态；同时验证列表选择通知仍到达业务代码。
     $font=[StyleCheck]::GetDlgItem($styleWindow,111)
     $fontRect=[StyleCheck+Rect]::new();[StyleCheck]::GetClientRect($font,[ref]$fontRect)|Out-Null
-    $windowClient=[StyleCheck+Rect]::new();[StyleCheck]::GetClientRect($styleWindow,[ref]$windowClient)|Out-Null
-    $fontPoint=[IntPtr](($fontRect.Right-[int](18*$windowClient.Right/824.0)) -bor (([int]($fontRect.Bottom/2)) -shl 16))
+    $fontPoint=[IntPtr](($fontRect.Right-[int](18*[StyleCheck]::GetDpiForWindow($styleWindow)/96.0)) -bor (([int]($fontRect.Bottom/2)) -shl 16))
     [StyleCheck]::SendMessage($font,0x201,[IntPtr]1,$fontPoint)|Out-Null
     [StyleCheck]::SendMessage($font,0x202,[IntPtr]::Zero,$fontPoint)|Out-Null
     if([StyleCheck]::SendMessage($font,0x157,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1){throw '字体下拉箭头未打开原生列表。'}
@@ -497,7 +500,7 @@ try {
         [GuiBatchCheck]::GetWindowRect($styleWindow,[ref]$outer)|Out-Null
         [StyleCheck]::GetClientRect($styleWindow,[ref]$client)|Out-Null
         # 当前进程 DPI 由窗口物理客户宽度计算，保持高度、只验收最小宽度。
-        $scale=$client.Right/824.0
+        $scale=[StyleCheck]::GetDpiForWindow($styleWindow)/96.0
         [StyleCheck]::SetWindowPos($styleWindow,[IntPtr]::Zero,0,0,[int](800*$scale+$outer.Right-$outer.Left-$client.Right),$outer.Bottom-$outer.Top,0x16)|Out-Null
     }finally{[GuiBatchCheck]::SetThreadDpiAwarenessContext($dpi)|Out-Null}
     Save-StyleFrame '06-最小窗口'|Out-Null
@@ -508,7 +511,7 @@ try {
     if([StyleCheck]::Text([StyleCheck]::GetDlgItem($styleWindow,109)) -ne '导出格式'){throw '反向设置没有切换。'}
     [StyleCheck]::PostMessage($styleWindow,0x111,[IntPtr]143,[IntPtr]::Zero)|Out-Null
     $deadline=[DateTime]::UtcNow.AddSeconds(10)
-    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '反向无法打开高级设置。'}}while($advanced -eq [IntPtr]::Zero)
+    do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '反向无法打开高级设置。'}}while($advanced -eq [IntPtr]::Zero)
     if([StyleCheck]::GetDlgItem($advanced,240) -ne [IntPtr]::Zero -or -not [StyleCheck]::IsWindowEnabled([StyleCheck]::GetDlgItem($advanced,241))){throw '反向实验项可用性错误。'}
     if([StyleCheck]::SendMessage([StyleCheck]::GetDlgItem($advanced,241),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){throw '实验设置未在当前会话保留。'}
     $reverseFrame=Join-Path $styleFolder '08-反向高级设置.png'
@@ -526,7 +529,7 @@ try {
         [StyleCheck]::DpiChange($styleWindow,$previousScale,$scale);$previousScale=$scale
         [StyleCheck]::PostMessage($styleWindow,0x111,[IntPtr]143,[IntPtr]::Zero)|Out-Null
         $deadline=[DateTime]::UtcNow.AddSeconds(10)
-        do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '缩放后的高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
+        do{Start-Sleep -Milliseconds 30;$advanced=[StyleCheck]::Dialog($styleProcess.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '缩放后的高级设置未打开。'}}while($advanced -eq [IntPtr]::Zero)
         $frame=Join-Path $styleFolder ('09-高级设置-'+$scale+'dpi.png')
         if(-not (Save-GuiWindow -PidValue $styleProcess.Id -Path $frame -WindowHandle $advanced)){throw '缩放后的高级设置截图失败。'}
         $styleEvidence.Screenshots+=$frame
@@ -558,7 +561,7 @@ try {
     Write-Output ('UI_STYLE_PASSED: '+$styleFolder)
 }finally {
     [GuiBatchCheck]::SetThreadDpiAwarenessContext($styleDpi)|Out-Null
-    if($styleProcess){if(-not $styleProcess.HasExited){foreach($title in @('转换详情','高级设置')){[StyleCheck]::PostMessage([StyleCheck]::Dialog($styleProcess.Id,$title),0x10,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null};[StyleCheck]::PostMessage([GuiBatchCheck]::Find($styleProcess.Id),0x10,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
+    if($styleProcess){if(-not $styleProcess.HasExited){foreach($title in @('转换详情','转换高级设置')){[StyleCheck]::PostMessage([StyleCheck]::Dialog($styleProcess.Id,$title),0x10,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null};[StyleCheck]::PostMessage([GuiBatchCheck]::Find($styleProcess.Id),0x10,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
         if(-not $styleProcess.WaitForExit(15000)){throw '预览窗口没有退出。'}};$styleProcess.Dispose()}
     Remove-Item -LiteralPath $styleCopy -Force
     $styleEvidence|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $styleFolder 'style-results.json') -Encoding utf8

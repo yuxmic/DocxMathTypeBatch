@@ -34,8 +34,8 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
         }
         case WM_GETMINMAXINFO: {
             auto info = reinterpret_cast<MINMAXINFO*>(lparam);
-            RECT rect{0, 0, app->px(800), app->px(574)};
-            AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_CONTROLPARENT, app->dpi);
+            RECT rect{0, 0, app->px(800), app->px(560)};
+            AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, TRUE, WS_EX_CONTROLPARENT, app->dpi);
             info->ptMinTrackSize = {rect.right - rect.left, rect.bottom - rect.top};
             return 0;
         }
@@ -49,9 +49,8 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(wparam);
             const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lparam));
-            const bool outer =
-                id == Title || id == Forward || id == Reverse || id == Status || id == Elapsed || id == Environment;
-            const bool muted = id == StyleNote || id == OutputNote || id == Existing || id == Environment;
+            const bool outer = id == Status || id == Elapsed || id == Environment;
+            const bool muted = id == Existing || id == Environment;
             SetTextColor(dc, IsWindowEnabled(reinterpret_cast<HWND>(lparam))
                                  ? (muted ? MutedTextColor : RGB(31, 43, 55))
                                  : DisabledTextColor);
@@ -76,7 +75,11 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
             break;
         case WM_COMMAND: {
             const int id = LOWORD(wparam), notification = HIWORD(wparam);
-            if ((id == Forward || id == Reverse) && notification == BN_CLICKED)
+            if (id == ui::ChineseCommand || id == ui::EnglishCommand)
+                app->selectLanguage(id == ui::EnglishCommand ? ui::Language::English : ui::Language::Chinese);
+            else if (id == ui::AboutCommand)
+                app->showAbout();
+            else if ((id == Forward || id == Reverse) && notification == BN_CLICKED)
                 app->setDirection(id == Reverse);
             else if ((id == Bracket || id == Dollar || id == LinkTextReferences) && notification == BN_CLICKED)
                 app->refresh();
@@ -84,17 +87,18 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
                 app->selectFile();
             else if (id == AddFolder && notification == BN_CLICKED)
                 app->selectDirectory(true);
-            else if ((id == Advanced || (id == RebuildAdvanced && !app->reverseMode)) && notification == BN_CLICKED)
+            else if ((id == Advanced || (id == RebuildAdvanced && !app->reverseMode)) &&
+                     notification == BN_CLICKED && IsWindowEnabled(app->control(id)))
                 app->advancedSettings(id == RebuildAdvanced);
             else if (id == KeepRightNumbersLabel && notification == STN_CLICKED && !app->batch.running()) {
                 SendMessageW(app->control(KeepRightNumbers), TBM_SETPOS, TRUE, !app->switchOn(KeepRightNumbers));
             } else if (id == RebuildNumbers && notification == BN_CLICKED && IsWindowEnabled(app->control(id)))
                 app->startRebuild();
             else if (id == ClearQueue && notification == BN_CLICKED && !app->batch.running()) {
+                app->run.summary = false;
                 app->documents.clear();
                 ListView_DeleteAllItems(app->control(QueueList));
                 app->input.clear();
-                app->run.summary = false;
                 app->batchStarted = app->batchElapsed = 0;
                 app->updateElapsed();
                 app->redrawCounts();
@@ -103,7 +107,7 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
                 app->selectDirectory();
             else if (id == Start && notification == BN_CLICKED)
                 app->startConversion();
-            else if (id == Stop && notification == BN_CLICKED)
+            else if (id == Stop && notification == BN_CLICKED && IsWindowEnabled(app->control(id)))
                 app->stop();
             else if (((id == ModeBox || id == FollowSize || id == AddNumbers) && notification == CBN_SELCHANGE) ||
                      ((id == OriginalDirectory || id == CustomDirectory) && notification == BN_CLICKED)) {
@@ -135,6 +139,14 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
         }
         case WM_NOTIFY: {
             auto header = reinterpret_cast<NMHDR*>(lparam);
+            if (header->hwndFrom == app->helpTooltip && header->code == TTN_GETDISPINFOW) {
+                // 按需读取当前批次和副本状态，切换语言或队列后不沿用旧提示。
+                auto help = reinterpret_cast<NMTTDISPINFOW*>(lparam);
+                const auto id = GetDlgCtrlID(reinterpret_cast<HWND>(header->idFrom));
+                help->lpszText = id == FastConversion ? const_cast<wchar_t*>(app->modeHint)
+                                 : id == OutputHeading ? app->outputHint.data() : app->queueHint.data();
+                return 0;
+            }
             if (header->idFrom == QueueList) {
                 if (header->code == LVN_ITEMCHANGED && !app->batch.running()) {
                     const auto change = reinterpret_cast<NMLISTVIEW*>(lparam);
@@ -166,9 +178,11 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
                     auto tip = reinterpret_cast<NMLVGETINFOTIPW*>(lparam);
                     if (tip->iItem >= 0 && static_cast<size_t>(tip->iItem) < app->documents.size()) {
                         const auto& item = app->documents[static_cast<size_t>(tip->iItem)];
-                        const auto text = L"原件：" + item.path +
-                                          (item.output.empty() ? L"" : L"\r\n当前副本：" + item.output) +
-                                          (item.error.empty() ? L"" : L"\r\n" + item.error);
+                        const auto text =
+                            ui::tr(L"原件：", L"Original: ") + item.path +
+                            (item.output.empty() ? L""
+                                                 : ui::tr(L"\r\n当前副本：", L"\r\nCurrent copy: ") + item.output) +
+                            (item.error.empty() ? L"" : L"\r\n" + documentErrorHint(item));
                         wcsncpy_s(tip->pszText, static_cast<size_t>(tip->cchTextMax), text.c_str(), _TRUNCATE);
                     }
                     return 0;
@@ -220,7 +234,7 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
             }
             DragFinish(drop);
             if (app->batch.running())
-                app->set(Status, L"当前批次完成后可添加文档。");
+                app->set(Status, ui::tr(L"当前批次完成后可添加文档。", L"Add files when this batch finishes."));
             else
                 app->addInputs(paths);
             return 0;
@@ -273,7 +287,7 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
             if (app->batch.running()) {
                 app->closePending = true;
                 app->stop();
-                app->set(Status, L"正在结束当前任务并清理…");
+                app->set(Status, ui::tr(L"正在结束当前任务并清理…", L"Stopping and cleaning up…"));
             } else
                 DestroyWindow(window);
             return 0;
@@ -283,7 +297,7 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wparam, LPA
         }
     } catch (const std::exception& error) {
         app->run.error = fromUtf8(error.what());
-        app->set(Status, L"操作未完成：" + app->run.error);
+        app->set(Status, ui::tr(L"操作未完成：", L"Operation failed: ") + app->run.error);
         if (app->acceptance.active()) {
             // 开发验收保留 GUI 自身的失败原因，不能只记录子工作进程而丢失控件检查错误。
             try {
@@ -365,7 +379,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             app.reverseMode = app.acceptance.initialReverse;
         }
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_UPDOWN_CLASS |
-                                                            ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
+                                                            ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES |
+                                                            ICC_LINK_CLASS};
         require(InitCommonControlsEx(&controls) != 0, "Windows common controls");
         WNDCLASSEXW cls{sizeof(cls)};
         cls.style = CS_HREDRAW | CS_VREDRAW;
@@ -379,10 +394,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         cls.lpszClassName = L"DocxMathTypeBatch.B";
         require(RegisterClassExW(&cls) != 0, "Register native GUI window");
         const UINT dpi = GetDpiForSystem();
-        RECT rect{0, 0, MulDiv(824, static_cast<int>(dpi), 96), MulDiv(584, static_cast<int>(dpi), 96)};
-        AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_CONTROLPARENT, dpi);
+        RECT rect{0, 0, MulDiv(864, static_cast<int>(dpi), 96), MulDiv(560, static_cast<int>(dpi), 96)};
+        AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, TRUE, WS_EX_CONTROLPARENT, dpi);
         HWND window =
-            CreateWindowExW(WS_EX_CONTROLPARENT, cls.lpszClassName, L"DocxMathTypeBatch · 文档公式转换",
+            CreateWindowExW(WS_EX_CONTROLPARENT, cls.lpszClassName, L"DocxMathTypeBatch",
                             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                             rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, &app);
         require(window != nullptr, "Create B dual-column workbench");

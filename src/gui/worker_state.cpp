@@ -34,7 +34,7 @@ void WorkerState::reset(ConversionMode conversionMode) {
     *this = {};
     mode = conversionMode;
     busy = true;
-    lastStage = L"启动后台任务";
+    lastStage = {{L"启动后台任务", L"Starting worker"}};
 }
 
 WorkerUpdate WorkerState::read(const std::string& value) {
@@ -54,41 +54,15 @@ WorkerUpdate WorkerState::read(const std::string& value) {
     if (cancelling && kind != "UI_ERROR" && kind != "UI_PHASE" && kind != "UI_STAGE_PROGRESS")
         return {};
     if (kind == "UI_INSTANT_SUMMARY") {
-        size_t changed{}, skipped{}, references{};
-        int usedPackage{};
-        require(static_cast<bool>(stream >> changed >> skipped >> references >> usedPackage),
+        auto& result = instantSummary;
+        result = {};
+        require(static_cast<bool>(stream >> result.changed >> result.skipped >> result.references >>
+                                  result.usedPackage),
                 "Instant processing counters");
-        instantSummary = std::wstring(usedPackage ? L"DOCX 包处理" : L"MathType 原生处理") + L" · 处理 " +
-                         std::to_wstring(changed) + L" 项，跳过 " + std::to_wstring(skipped) + L" 项";
-        if (references)
-            instantSummary += L"，处理引用 " + std::to_wstring(references) + L" 处";
-        size_t breaks{}, formatted{};
-        if (stream >> breaks >> formatted) {
-            if (breaks)
-                instantSummary += L"，新增章节符 " + std::to_wstring(breaks) + L" 个";
-            if (formatted)
-                instantSummary += L"，格式化编号 " + std::to_wstring(formatted) + L" 个";
-            size_t removed{};
-            if (stream >> removed && removed)
-                instantSummary += L"，清理旧章节符 " + std::to_wstring(removed) + L" 个";
-            size_t unresolved{}, bookmarks{}, defaults{};
-            if (stream >> unresolved >> bookmarks >> defaults) {
-                if (unresolved)
-                    instantSummary += L"，章、节未确定，保留 " + std::to_wstring(unresolved) + L" 式";
-                if (bookmarks)
-                    instantSummary += L"，为保护局部书签保留 " + std::to_wstring(bookmarks) + L" 式";
-                if (defaults)
-                    instantSummary += L"，全文无章节符，章、节从 1 起算";
-                size_t linked{}, unlinked{};
-                if (stream >> linked >> unlinked) {
-                    if (linked)
-                        instantSummary += L"，其中新关联手打引用 " + std::to_wstring(linked) + L" 处";
-                    if (unlinked)
-                        instantSummary += L"，另有 " + std::to_wstring(unlinked) +
-                                          L" 处手打引用找不到唯一对应的旧编号，已保留原文，请核对";
-                }
-            }
-        }
+        result.available = true;
+        // 旧记录只包含前四项，缺省的后续计数均为零。
+        stream >> result.breaks >> result.formatted >> result.removed >> result.unresolved >> result.bookmarks >>
+            result.defaults >> result.linked >> result.unlinked;
         return {};
     }
     if (kind == "UI_LAYOUT_CHECKED") {
@@ -118,8 +92,9 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         processingFormulas = experimentalStarted = experimentalConverting = false;
         experimentalDone = 0;
         progressStage = "BODY_RECOVERING";
-        lastStage = L"已从原件重建副本，正在跳过失败公式并继续转换";
-        return {WorkerEvent::Status, lastStage};
+        lastStage = {{L"已从原件重建副本，正在跳过失败公式并继续转换",
+                      L"Copy rebuilt. Skipping failed equation and continuing"}};
+        return {WorkerEvent::Status, lastStage.description()};
     }
     if (kind == "UI_EXPERIMENTAL_PHASE") {
         std::string phase;
@@ -137,19 +112,19 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         }
         if (phase == "PREPARING") {
             experimentalConverting = false;
-            lastStage = L"正在准备实验区域";
+            lastStage = {{L"正在准备实验区域", L"Preparing additional locations"}};
         } else if (phase == "CONVERTING") {
             experimentalConverting = true;
             experimentalDone = 0;
-            lastStage = L"正在转换实验区域公式";
+            lastStage = {{L"正在转换实验区域公式", L"Converting equations in additional locations"}};
         } else if (phase == "VERIFYING") {
             experimentalConverting = false;
-            lastStage = L"正在核验实验区域结果";
+            lastStage = {{L"正在核验实验区域结果", L"Verifying additional locations"}};
         } else {
             experimentalConverting = false;
-            lastStage = L"正在处理实验区域";
+            lastStage = {{L"正在处理实验区域", L"Processing additional locations"}};
         }
-        return {WorkerEvent::BatchStatus, lastStage, 0, 0, true};
+        return {WorkerEvent::BatchStatus, lastStage.description(), 0, 0, true};
     }
     if (kind == "UI_EXPERIMENTAL_SKIPPED") {
         std::string reason;
@@ -159,8 +134,10 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         experimentalDone = 0;
         currentFormula.clear();
         currentProblem = {};
-        lastStage = reason == "NO_TARGETS" ? L"实验区域没有待转换公式" : L"实验区域没有实际改动";
-        return {WorkerEvent::BatchStatus, lastStage};
+        lastStage = {reason == "NO_TARGETS"
+                         ? ui::Text{L"实验区域没有待转换公式", L"No equations in additional locations"}
+                         : ui::Text{L"实验区域没有实际改动", L"No changes in additional locations"}};
+        return {WorkerEvent::BatchStatus, lastStage.description()};
     }
     if (kind == "UI_EXPERIMENTAL_RESET") {
         require(experimentalStarted, "Experimental retry follows phase start");
@@ -175,8 +152,9 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         experimentalConverting = false;
         experimentalDone = 0;
         progressStage = "EXPERIMENTAL_RECOVERING";
-        lastStage = L"已保留正文结果，正在跳过失败区域并继续转换";
-        return {WorkerEvent::Status, lastStage};
+        lastStage = {{L"已保留正文结果，正在跳过失败区域并继续转换",
+                      L"Body results saved. Skipping failed location and continuing"}};
+        return {WorkerEvent::Status, lastStage.description()};
     }
     if (kind == "UI_PROCESSING_ISSUE") {
         std::string region, stage, reason, location;
@@ -253,7 +231,8 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         const auto context = L"公式 " + std::to_wstring(index) + L"（原文第 " + std::to_wstring(paragraph) +
                              L" 段，Word 位置 " + std::to_wstring(start) + L"–" + std::to_wstring(end) +
                              L"）\r\n原式片段：" + excerpt;
-        WorkerProblem problem{index, L"正文", unhex(location), excerpt, unhex(reason), L"", L""};
+        WorkerProblem problem{index, L"正文", unhex(location), excerpt, unhex(reason),
+                              L"",   L"",     paragraph,       start,   end};
         if (kind == "UI_ITEM_BEGIN") {
             currentFormula = context;
             currentProblem = std::move(problem);
@@ -290,9 +269,9 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         formulaProgress = completed;
         formulaTotal = total;
         progressStage = "CONVERTING";
-        lastStage = L"正在转换 " + std::to_wstring(completed) + L" / " + std::to_wstring(total) + L"  ·  成功 " +
-                    std::to_wstring(succeeded) + (unverifiedMode(mode) ? L"，异常 " : L"，保留 ") +
-                    std::to_wstring(failed);
+        lastStage = {{L"正在转换", L"Converting"},
+                     L"CONVERTING",
+                     L" " + std::to_wstring(completed) + L" / " + std::to_wstring(total)};
         return {WorkerEvent::ConversionProgress, formulaLabel(formulaProgress, formulaTotal), completed, total};
     }
     if (kind == "UI_ITEM_RESULT") {
@@ -338,8 +317,8 @@ WorkerUpdate WorkerState::read(const std::string& value) {
         outcome = fromUtf8(state);
         summary = true;
         progressStage = "WAITING_WORKER";
-        lastStage = L"转换结果已生成，正在结束后台任务…";
-        return {WorkerEvent::Phase, lastStage, 0, 0, true};
+        lastStage = {{L"转换结果已生成，正在结束后台任务…", L"Output ready. Finishing up…"}};
+        return {WorkerEvent::Phase, lastStage.description(), 0, 0, true};
     }
     return {};
 }

@@ -69,7 +69,7 @@ struct GuiAcceptance {
     void finishedBatch(HWND window,ULONGLONG elapsed,bool stopped,const std::vector<QueuedDocument>& documents,const std::wstring& environment) const {
         if(!batch)return;
         std::string json="{\"Status\":\"PASSED\",\"ElapsedMilliseconds\":"+std::to_string(elapsed)+",\"Stopped\":"+(stopped?std::string("true"):std::string("false"))+",\"Items\":[";
-        for(size_t i=0;i<documents.size();++i){const auto& item=documents[i];json+=(i?",":"")+std::string("{\"Input\":")+quote(item.path)+",\"State\":"+std::to_string(static_cast<int>(item.state))+",\"Output\":"+quote(item.output)+",\"Error\":"+quote(item.error)+",\"ExitCode\":"+std::to_string(item.exitCode)+",\"Stage\":"+quote(item.stage)+",\"Summary\":"+quote(documentSummary(item,environment))+",\"Details\":"+quote(documentDetails(item,environment))+"}";}
+        for(size_t i=0;i<documents.size();++i){const auto& item=documents[i];json+=(i?",":"")+std::string("{\"Input\":")+quote(item.path)+",\"State\":"+std::to_string(static_cast<int>(item.state))+",\"Output\":"+quote(item.output)+",\"Error\":"+quote(item.error)+",\"ExitCode\":"+std::to_string(item.exitCode)+",\"Stage\":"+quote(item.stage.text())+",\"Summary\":"+quote(documentSummary(item,environment))+",\"Details\":"+quote(documentDetails(item,environment))+"}";}
         saveNew(directory+L"\\batch-check.json",json+"]}\n");if(mode!=L"batch-diagnostics")SetTimer(window,3,2000,nullptr);
     }
     void keepReport(const std::wstring& report,size_t index) const {

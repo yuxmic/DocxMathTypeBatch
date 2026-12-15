@@ -85,13 +85,13 @@ try{
     while(-not (Test-Path -LiteralPath (Join-Path $folder 'gui-ready.json'))){if($process.HasExited -or [DateTime]::UtcNow -gt $deadline){throw '分页诊断界面未就绪。'};Start-Sleep -Milliseconds 20}
     $window=[GuiBatchCheck]::Find($process.Id);[GuiBatchCheck]::KillTimer($window,[UIntPtr]2)|Out-Null
     [GuiBatchCheck]::PostMessage([GuiBatchCheck]::GetDlgItem($window,143),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-    $advanced=Wait-DiagnosticDialog $process.Id '高级设置'
+    $advanced=Wait-DiagnosticDialog $process.Id '转换高级设置'
     foreach($id in @(241,243)){
      $checkbox=[GuiBatchCheck]::GetDlgItem($advanced,$id)
      if([GuiBatchCheck]::SendMessage($checkbox,0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1){[GuiBatchCheck]::SendMessage($checkbox,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null}
     }
     [GuiBatchCheck]::PostMessage($advanced,0x111,[IntPtr]1,[IntPtr]::Zero)|Out-Null
-    while([GuiBatchCheck]::Dialog($process.Id,'高级设置') -ne [IntPtr]::Zero){if([DateTime]::UtcNow -gt $deadline){throw '分页诊断高级设置未提交。'};Start-Sleep -Milliseconds 20}
+    while([GuiBatchCheck]::Dialog($process.Id,'转换高级设置') -ne [IntPtr]::Zero){if([DateTime]::UtcNow -gt $deadline){throw '分页诊断高级设置未提交。'};Start-Sleep -Milliseconds 20}
     if($kind -eq 'pages-reflow'){
      [GuiBatchCheck]::SendMessage([GuiBatchCheck]::GetDlgItem($window,136),0x14E,[IntPtr]1,[IntPtr]::Zero)|Out-Null
      [GuiBatchCheck]::SendMessage($window,0x111,[IntPtr](0x10000+136),[GuiBatchCheck]::GetDlgItem($window,136))|Out-Null

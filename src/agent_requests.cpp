@@ -14,6 +14,7 @@
 #include <vector>
 #include "app_version.h"
 #include "conversion/selection.h"
+#include "layout_options.h"
 
 #define DMTB_STR_RAW(x) #x
 #define DMTB_STR(x) DMTB_STR_RAW(x)
@@ -137,102 +138,155 @@ Text targetFile(const Obj& request,const Text& task){
     return target;
 }
 
-// 编号与转换分别表达。只查或只修编号时没有隐式公式转换。
-void addNumbering(const Obj& request,Args& args,bool standalone,bool ultra){
-    const auto numbering=request.HasKey(L"numbering")?request.GetNamedObject(L"numbering"):Obj{};
-    only(numbering,{L"mode",L"format",L"start",L"chapter",L"section",L"custom",L"smart_chapter",L"enabled",L"link_text_references"});
-    if(numbering.HasKey(L"enabled")&&!on(numbering,L"enabled")){
-        check(!standalone&&numbering.Size()==1);return;
-    }
-    check(!numbering.HasKey(L"mode")||!numbering.HasKey(L"smart_chapter"));
-    const auto mode=get(numbering,L"mode",on(numbering,L"smart_chapter")?L"smart":standalone?L"rebuild":L"manual");
-    const bool smart=mode==L"smart",manual=mode==L"manual";
-    check(smart||manual||mode==L"rebuild");
-    const auto format=get(numbering,L"format",manual?L"(#E1)":L"(#C1-#E1)");
-    check(!format.empty()&&format.size()<=128);
-    args.push_back(L"--number-format="+format);
-    if(on(numbering,L"link_text_references")){
-        check(!manual&&!ultra);
-        args.push_back(L"--link-text-references");
-    }
-    if(manual){
-        check(!standalone);
-        args.push_back(L"--numbers");
-        if(on(numbering,L"custom"))args.push_back(L"--number-custom");
-        for(auto key:{L"start",L"chapter",L"section"}){
-            const auto value=number(numbering,key,1);
-            check(!ultra||value==1);
-            args.push_back(Text(L"--number-")+key+L"="+std::to_wstring(value));
-        }
-        check(!ultra||(format==L"(#E1)"&&!on(numbering,L"custom")));
-    }else{
-        check(!numbering.HasKey(L"start")&&!numbering.HasKey(L"chapter")&&!numbering.HasKey(L"section")&&!numbering.HasKey(L"custom"));
-        if(standalone){
-            args.push_back(L"--instant=rebuild-numbers");
-            if(smart)args.push_back(L"--recognize-headings");
-        }else args.push_back(smart?L"--after-smart":L"--after-rebuild");
+// 在启动工作进程前使用处理端的解析规则，并保留可供调用者纠正的原因。
+template <class Parse> auto layoutOption(Parse parse) {
+    try {
+        return parse();
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string("INVALID_OPTIONS: ") + error.what());
     }
 }
 
-Args arguments(const Obj& r,const Text& action,const Text& input,const Text& output,const Text& task,const Text& report,const Text& stop){
-    if(action==L"scan"){
-        only(r,{L"action",L"input",L"task_dir",L"timeout"});
-        return {L"--worker-scan",input,report,L"forward",stop,L"--exact-targets"};
+// 编号与转换分别表达。只查或只修编号时没有隐式公式转换。
+void addNumbering(
+    const Obj& numbering, Args& args, bool standalone, bool ultra, EquationScope scope = EquationScope::All) {
+    only(numbering, {L"mode", L"format", L"start", L"chapter", L"section", L"custom", L"smart_chapter", L"enabled",
+                     L"link_text_references"});
+    check(!numbering.HasKey(L"mode") || !numbering.HasKey(L"smart_chapter"));
+    const auto mode = get(numbering, L"mode",
+                          on(numbering, L"smart_chapter") ? L"smart"
+                          : standalone                    ? L"rebuild"
+                                                          : L"manual");
+    const bool smart = mode == L"smart", manual = mode == L"manual";
+    check(smart || manual || mode == L"rebuild");
+    check(manual ? selectedEquation(true, scope) : scope == EquationScope::All,
+          "INVALID_OPTIONS: manual numbering needs display equations, smart and rebuild need scope=all");
+    const auto format = get(numbering, L"format", manual ? L"(#E1)" : L"(#C1-#E1)");
+    const auto parts = layoutOption([&] { return numberParts(EquationNumbering{format}, 1); });
+    args.push_back(L"--number-format=" + format);
+    if (on(numbering, L"link_text_references")) {
+        check(!manual && !ultra, "INVALID_OPTIONS: link_text_references requires smart or rebuild without ultra");
+        args.push_back(L"--link-text-references");
     }
-    const bool reverse=action==L"reverse";
-    Args args{reverse?L"--worker-reverse":L"--worker-convert",input,output,report,L"paragraph",stop};
-    if(action==L"number"||action==L"audit"){
-        only(r,{L"action",L"input",L"output",L"numbering",L"task_dir",L"timeout"});
-        addNumbering(r,args,true,false);
-        if(action==L"audit")args.push_back(L"--audit-numbers");
+    if (manual) {
+        check(!standalone);
+        args.push_back(L"--numbers");
+        if (on(numbering, L"custom"))
+            args.push_back(L"--number-custom");
+        const auto start = number(numbering, L"start", 1), chapter = number(numbering, L"chapter", 1),
+                   section = number(numbering, L"section", 1);
+        check(parts.hasChapter || chapter == 1,
+              "INVALID_OPTIONS: chapter requires a #C placeholder in numbering.format");
+        check(parts.hasSection || section == 1,
+              "INVALID_OPTIONS: section requires a #S placeholder in numbering.format");
+        check(!ultra || (format == L"(#E1)" && !on(numbering, L"custom") && start == 1),
+              "INVALID_OPTIONS: ultra manual numbering must start at 1 with the default format");
+        if (start != 1)
+            args.push_back(L"--number-start=" + std::to_wstring(start));
+        if (chapter != 1)
+            args.push_back(L"--number-chapter=" + std::to_wstring(chapter));
+        if (section != 1)
+            args.push_back(L"--number-section=" + std::to_wstring(section));
+    } else {
+        check(!numbering.HasKey(L"start") && !numbering.HasKey(L"chapter") && !numbering.HasKey(L"section") &&
+              !numbering.HasKey(L"custom"));
+        if (standalone) {
+            args.push_back(L"--instant=rebuild-numbers");
+            if (smart)
+                args.push_back(L"--recognize-headings");
+        } else
+            args.push_back(smart ? L"--after-smart" : L"--after-rebuild");
+    }
+}
+
+Args arguments(const Obj& r,
+               const Text& action,
+               const Text& input,
+               const Text& output,
+               const Text& task,
+               const Text& report,
+               const Text& stop) {
+    if (action == L"scan") {
+        only(r, {L"action", L"input", L"task_dir", L"timeout"});
+        return {L"--worker-scan", input, report, L"forward", stop, L"--exact-targets"};
+    }
+    const bool reverse = action == L"reverse";
+    Args args{reverse ? L"--worker-reverse" : L"--worker-convert", input, output, report, L"paragraph", stop};
+    const bool standalone = action == L"number" || action == L"audit";
+    const auto numbering = r.HasKey(L"numbering") ? r.GetNamedObject(L"numbering") : Obj{};
+    const bool disabled = numbering.HasKey(L"enabled") && !on(numbering, L"enabled");
+    if (disabled)
+        check(!standalone && numbering.Size() == 1,
+              "INVALID_OPTIONS: disabled numbering cannot include other numbering options");
+    const bool withNumbers = r.HasKey(L"numbering") && !disabled;
+    if (standalone) {
+        only(r, {L"action", L"input", L"output", L"numbering", L"task_dir", L"timeout"});
+        addNumbering(numbering, args, true, false);
+        if (action == L"audit")
+            args.push_back(L"--audit-numbers");
         return args;
     }
-    only(r,{L"action",L"input",L"output",L"mode",L"scope",L"font_size",L"numbering",L"inline_spacing",L"display_spacing",
-            L"delimiter",L"keep_numbers",L"regions",L"skip_omml",L"task_dir",L"timeout",L"scan_report",L"ids"});
-    const auto scope=get(r,L"scope",L"all"),mode=get(r,L"mode",L"standard");
-    const bool ultra=mode==L"ultra",targeted=r.HasKey(L"ids")||r.HasKey(L"scan_report");
-    check(mode==L"standard"||mode==L"fast"||ultra);
-    const auto scopeValue=equationScope(scope);
+    only(r, {L"action", L"input", L"output", L"mode", L"scope", L"font_size", L"numbering", L"inline_spacing",
+             L"display_spacing", L"delimiter", L"keep_numbers", L"regions", L"skip_omml", L"task_dir", L"timeout",
+             L"scan_report", L"ids"});
+    const auto scope = get(r, L"scope", L"all"), mode = get(r, L"mode", L"standard");
+    const bool ultra = mode == L"ultra", targeted = r.HasKey(L"ids") || r.HasKey(L"scan_report");
+    check(mode == L"standard" || mode == L"fast" || ultra);
+    const auto scopeValue = equationScope(scope);
     check(scopeValue.has_value());
-    const ConversionSelection selection{*scopeValue,r.HasKey(L"regions"),on(r,L"skip_omml"),
-                                       r.HasKey(L"inline_spacing")||r.HasKey(L"display_spacing")};
-    if(targeted){
-        check(r.HasKey(L"ids")&&r.HasKey(L"scan_report"),"TARGET_SELECTION_INVALID");
-        check(selection.supportsTargets(mode==L"standard",reverse,r.HasKey(L"numbering")),"TARGET_SELECTION_UNSUPPORTED");
-        args.push_back(L"--target-list-file="+targetFile(r,task));
+    const auto regions = r.HasKey(L"regions") ? r.GetNamedArray(L"regions") : Arr{};
+    const auto inlineSpacing = get(r, L"inline_spacing", L"follow"),
+               displaySpacing = get(r, L"display_spacing", L"follow");
+    const bool useInline = inlineSpacing != L"follow", useDisplay = displaySpacing != L"follow";
+    const ConversionSelection selection{*scopeValue, regions.Size() != 0, on(r, L"skip_omml"),
+                                        useInline || useDisplay};
+    if (targeted) {
+        check(r.HasKey(L"ids") && r.HasKey(L"scan_report"), "TARGET_SELECTION_INVALID");
+        check(selection.supportsTargets(mode == L"standard", reverse, withNumbers), "TARGET_SELECTION_UNSUPPORTED");
+        args.push_back(L"--target-list-file=" + targetFile(r, task));
     }
-    args.push_back(L"--scope="+scope);
-    if(mode==L"fast")args.push_back(L"--experimental-fast");
-    if(ultra){
+    args.push_back(L"--scope=" + scope);
+    if (mode == L"fast")
+        args.push_back(L"--experimental-fast");
+    if (ultra) {
         check(selection.allBodyFormulas());
         args.push_back(L"--ultra");
     }
-    if(r.HasKey(L"regions")){
-        for(const auto& value:r.GetNamedArray(L"regions")){
-            const Text name(value.GetString());
-            check(name==L"tables"||name==L"textboxes"||name==L"headers"||name==L"notes");
-            args.push_back(L"--experimental-"+name);
-        }
+    for (const auto& value : regions) {
+        const Text name(value.GetString());
+        check(name == L"tables" || name == L"textboxes" || name == L"headers" || name == L"notes");
+        args.push_back(L"--experimental-" + name);
     }
-    if(reverse){
-        check(!r.HasKey(L"font_size")&&!r.HasKey(L"numbering")&&!r.HasKey(L"inline_spacing")&&!r.HasKey(L"display_spacing")&&!on(r,L"skip_omml"));
-        args[4]=get(r,L"delimiter",L"bracket");
-        check(args[4]==L"bracket"||args[4]==L"dollar");
-        if(on(r,L"keep_numbers"))args.push_back(L"--keep-right-numbers");
-    }else{
-        check(!r.HasKey(L"delimiter")&&!r.HasKey(L"keep_numbers"));
-        if(r.HasKey(L"font_size")){
-            const auto size=r.GetNamedNumber(L"font_size");check(size>=1&&size<=256);
-            args[4]=L"size="+std::to_wstring(size);
-        }else check(!ultra);
-        if(on(r,L"skip_omml"))args.push_back(L"--skip-omml");
-        if(r.HasKey(L"inline_spacing"))args.push_back(L"--inline-spacing="+get(r,L"inline_spacing"));
-        if(r.HasKey(L"display_spacing"))args.push_back(L"--display-spacing="+get(r,L"display_spacing"));
-        if(r.HasKey(L"numbering")){
-            check(selectedEquation(true,*scopeValue));
-            addNumbering(r,args,false,ultra);
-            if(scope!=L"all")check(std::find(args.begin(),args.end(),L"--numbers")!=args.end());
+    if (reverse) {
+        check(!r.HasKey(L"font_size") && !withNumbers && !selection.spacing && !selection.skipOmml);
+        args[4] = get(r, L"delimiter", L"bracket");
+        check(args[4] == L"bracket" || args[4] == L"dollar");
+        if (on(r, L"keep_numbers"))
+            args.push_back(L"--keep-right-numbers");
+    } else {
+        check(!r.HasKey(L"delimiter") && !on(r, L"keep_numbers"));
+        if (r.HasKey(L"font_size")) {
+            const auto size = r.GetNamedNumber(L"font_size");
+            check(size >= 1 && size <= 256);
+            args[4] = L"size=" + std::to_wstring(size);
+        } else
+            check(!ultra);
+        if (on(r, L"skip_omml"))
+            args.push_back(L"--skip-omml");
+        check(!useInline || selectedEquation(false, *scopeValue),
+              "INVALID_OPTIONS: inline_spacing conflicts with scope=display");
+        check(!useDisplay || selectedEquation(true, *scopeValue),
+              "INVALID_OPTIONS: display_spacing conflicts with scope=inline");
+        if (useInline) {
+            layoutOption([&] { return parseSpacing(inlineSpacing); });
+            args.push_back(L"--inline-spacing=" + inlineSpacing);
         }
+        if (useDisplay) {
+            layoutOption([&] { return parseSpacing(displaySpacing); });
+            args.push_back(L"--display-spacing=" + displaySpacing);
+        }
+        if (withNumbers)
+            addNumbering(numbering, args, false, ultra, *scopeValue);
     }
     return args;
 }
@@ -327,15 +381,24 @@ void summarize(const Obj& report,const Obj& result){
         }
     }
 }
-Text failureCode(int code,const std::string& reason){
-    if(code==124)return L"TIMEOUT";
-    if(code==125)return L"SERVICE_DISCONNECTED";
-    if(code==126)return L"RECOVERY_REQUIRED";
-    if(code==127)return L"CANCELLED";
-    if(reason=="MATHTYPE_TASK_BUSY")return L"BUSY";
-    if(reason=="Output already exists")return L"OUTPUT_EXISTS_OR_INVALID";
-    if(reason.rfind("UNKNOWN_OPTION:",0)==0)return L"UNKNOWN_OPTION";
-    if(!reason.empty()&&reason.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")==std::string::npos)
+Text failureCode(int code, const std::string& reason) {
+    if (code == 124)
+        return L"TIMEOUT";
+    if (code == 125)
+        return L"SERVICE_DISCONNECTED";
+    if (code == 126)
+        return L"RECOVERY_REQUIRED";
+    if (code == 127)
+        return L"CANCELLED";
+    if (reason == "MATHTYPE_TASK_BUSY")
+        return L"BUSY";
+    if (reason == "Output already exists")
+        return L"OUTPUT_EXISTS_OR_INVALID";
+    if (reason.rfind("UNKNOWN_OPTION:", 0) == 0)
+        return L"UNKNOWN_OPTION";
+    if (reason.rfind("INVALID_OPTIONS:", 0) == 0)
+        return L"INVALID_OPTIONS";
+    if (!reason.empty() && reason.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") == std::string::npos)
         return Text(to_hstring(reason));
     return L"ENGINE_ERROR";
 }

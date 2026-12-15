@@ -34,6 +34,14 @@ try{
     if(($FastConversion -and $UltraConversion) -or ($RightNumbers -and $NumberingMode)){
         Throw-ConverterError 'INVALID_OPTIONS' '请选择一种转换方式和一种编号方式。'
     }
+    # 显式指定但不会传给引擎的选项要及时告知调用者。
+    if($Direction -ne 'ToLatex' -and $PSBoundParameters.ContainsKey('DisplayDelimiter')){
+        Throw-ConverterError 'INVALID_OPTIONS' '行外定界符只适用于反向导出。'
+    }
+    $manualValues=$NumberStart -ne 1 -or $NumberChapter -ne 1 -or $NumberSection -ne 1 -or $CustomNumber
+    if(!$RightNumbers -and !$NumberingMode -and ($manualValues -or $PSBoundParameters.ContainsKey('NumberFormat'))){
+        Throw-ConverterError 'INVALID_OPTIONS' '使用编号设置时请指定 -RightNumbers 或 -NumberingMode。'
+    }
     $request=@{
         action=$(if($Direction -eq 'ToLatex'){'reverse'}else{'convert'})
         input=[IO.Path]::GetFullPath($InputPath)
@@ -50,7 +58,7 @@ try{
     if($InlineSpacing -ne 'follow'){$request.inline_spacing=$InlineSpacing}
     if($DisplaySpacing -ne 'follow'){$request.display_spacing=$DisplaySpacing}
     if($NumberingMode){
-        if($NumberStart -ne 1 -or $NumberChapter -ne 1 -or $NumberSection -ne 1 -or $CustomNumber){
+        if($manualValues){
             Throw-ConverterError 'INVALID_OPTIONS' '智能分章和重建编号从文档读取起点。'
         }
         $request.numbering=@{mode=$NumberingMode.ToLowerInvariant()}

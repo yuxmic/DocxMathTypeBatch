@@ -280,10 +280,10 @@ try{
                 $window=[GuiBatchCheck]::Find($process.Id);[GuiBatchCheck]::KillTimer($window,[UIntPtr]2)|Out-Null
                 if($kind -eq 'region'){
                     [GuiBatchCheck]::PostMessage([GuiBatchCheck]::GetDlgItem($window,143),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
-                    do{$dialog=[GuiBatchCheck]::Dialog($process.Id,'高级设置');if([DateTime]::UtcNow -gt $deadline){throw '部分完成高级设置未打开'};Start-Sleep -Milliseconds 20}while($dialog -eq [IntPtr]::Zero)
+                    do{$dialog=[GuiBatchCheck]::Dialog($process.Id,'转换高级设置');if([DateTime]::UtcNow -gt $deadline){throw '部分完成高级设置未打开'};Start-Sleep -Milliseconds 20}while($dialog -eq [IntPtr]::Zero)
                     foreach($id in @(241,242,243,244)){[GuiBatchCheck]::SendMessage([GuiBatchCheck]::GetDlgItem($dialog,$id),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null}
                     [GuiBatchCheck]::PostMessage($dialog,0x111,[IntPtr]1,[IntPtr]::Zero)|Out-Null
-                    while([GuiBatchCheck]::Dialog($process.Id,'高级设置') -ne [IntPtr]::Zero){if([DateTime]::UtcNow -gt $deadline){throw '高级设置未提交'};Start-Sleep -Milliseconds 20}
+                    while([GuiBatchCheck]::Dialog($process.Id,'转换高级设置') -ne [IntPtr]::Zero){if([DateTime]::UtcNow -gt $deadline){throw '高级设置未提交'};Start-Sleep -Milliseconds 20}
                 }
                 [GuiBatchCheck]::PostMessage([GuiBatchCheck]::GetDlgItem($window,125),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
                 $deadline=[DateTime]::UtcNow.AddSeconds(180);$saved=$false
